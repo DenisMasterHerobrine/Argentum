@@ -1,0 +1,157 @@
+plugins {
+    id 'java-library'
+    id 'maven-publish'
+    id 'idea'
+    id 'net.neoforged.moddev' version '2.0.148'
+}
+
+version = mod_version
+group = mod_group_id
+
+repositories {
+    mavenLocal()
+}
+
+base {
+    archivesName = mod_id
+}
+
+configurations {
+    argentumLaunchJar { canBeConsumed = false; canBeResolved = true }
+    argentumFullJar { canBeConsumed = false; canBeResolved = true }
+    modArtifact { canBeConsumed = true; canBeResolved = false }
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(21)
+
+// Empty on purpose: used by the production-like run (prodClient).
+sourceSets {
+    prodtest
+}
+
+neoForge {
+    version = project.neo_version
+    addModdingDependenciesTo(sourceSets.prodtest)
+
+    runs {
+        client {
+            client()
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        server {
+            server()
+            programArgument '--nogui'
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        gameTestServer {
+            type = "gameTestServer"
+            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
+        }
+
+        prodClient {
+            client()
+            sourceSet = sourceSets.prodtest
+            loadedMods = []
+            gameDirectory = file('run-prod')
+        }
+
+        data {
+            data()
+            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+        }
+
+        configureEach {
+            project.properties.findAll { k, v -> k.toString().startsWith('argentum.') }.each { k, v -> systemProperty(k.toString(), v.toString()) }
+            jvmArgument('-Xmx' + (project.hasProperty('argentumXmx') ? project.property('argentumXmx') : '8G'))
+            if (project.hasProperty('argentumJfr')) {
+                jvmArgument('-XX:StartFlightRecording=filename=' + project.property('argentumJfr') + ',settings=profile,dumponexit=true')
+                jvmArgument('-XX:FlightRecorderOptions=stackdepth=256')
+            }
+            systemProperty 'forge.logging.markers', 'REGISTRIES'
+
+            logLevel = org.slf4j.event.Level.DEBUG
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+sourceSets.main.resources { srcDir 'src/generated/resources' }
+
+dependencies {
+    // Compile only: at runtime the GAME layer reads the SERVICE layer.
+    compileOnly project(':launch')
+    argentumLaunchJar project(path: ':launch', configuration: 'launchArtifact')
+    argentumFullJar project(path: ':', configuration: 'argentumArtifact')
+}
+
+var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
+    var replaceProperties = [minecraft_version      : minecraft_version,
+                             minecraft_version_range: minecraft_version_range,
+                             neo_version            : neo_version,
+                             neo_version_range      : neo_version_range,
+                             loader_version_range   : loader_version_range,
+                             mod_id                 : mod_id,
+                             mod_name               : mod_name,
+                             mod_license            : mod_license,
+                             mod_version            : mod_version,
+                             mod_authors            : mod_authors,
+                             mod_description        : mod_description]
+    inputs.properties replaceProperties
+    expand replaceProperties
+    from "src/main/templates"
+    into "build/generated/sources/modMetadata"
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+neoForge.ideSyncTask generateModMetadata
+
+artifacts {
+    modArtifact tasks.named('jar')
+}
+
+var prepareArgentumLaunchJar = tasks.register('prepareArgentumLaunchJar', Copy) {
+    from configurations.argentumLaunchJar
+    into layout.projectDirectory.dir('run/mods')
+    rename { 'argentum-launch-dev.jar' }
+}
+
+tasks.matching { it.name in ['runClient', 'runServer', 'runGameTestServer', 'runData'] }.configureEach {
+    dependsOn prepareArgentumLaunchJar
+}
+
+var prepareArgentumFullJar = tasks.register('prepareArgentumFullJar', Copy) {
+    from configurations.argentumFullJar
+    into layout.projectDirectory.dir('run-prod/mods')
+    rename { 'argentum.jar' }
+}
+
+tasks.matching { it.name == 'runProdClient' }.configureEach {
+    dependsOn prepareArgentumFullJar
+}
+
+publishing {
+    publications {
+        register('mavenJava', MavenPublication) {
+            from components.java
+        }
+    }
+    repositories {
+        maven {
+            url "file://${project.projectDir}/repo"
+        }
+    }
+}
+
+idea {
+    module {
+        downloadSources = true
+        downloadJavadoc = true
+    }
+}

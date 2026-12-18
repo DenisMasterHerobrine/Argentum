@@ -1,0 +1,57 @@
+plugins {
+    id 'base'
+}
+
+version = mod_version
+group = mod_group_id
+
+configurations {
+    launchJar { canBeConsumed = false; canBeResolved = true }
+    modJar { canBeConsumed = false; canBeResolved = true }
+}
+
+dependencies {
+    launchJar project(path: ':launch', configuration: 'launchArtifact')
+    modJar project(path: ':mod', configuration: 'modArtifact')
+}
+
+tasks.register('argentumJar', Jar) {
+    group = 'build'
+    description = 'Builds the single distributable Argentum jar (launch component + nested mod jar).'
+    archiveBaseName = mod_id
+    destinationDirectory = layout.buildDirectory.dir('libs')
+    duplicatesStrategy = DuplicatesStrategy.EXCLUDE
+
+    def launchFiles = configurations.launchJar
+    def modFiles = configurations.modJar
+    inputs.files(launchFiles, modFiles)
+
+    from({ launchFiles.collect { zipTree(it) } }) {
+        exclude 'META-INF/MANIFEST.MF'
+    }
+    from(modFiles) {
+        into 'META-INF/argentum'
+        rename { 'argentum-mod.jar' }
+    }
+
+    manifest {
+        attributes(
+                'Automatic-Module-Name': 'dev.denismasterherobrine.argentum.launch',
+                'Implementation-Title': 'Argentum',
+                'Implementation-Version': mod_version,
+                'Argentum-Nested-Mod': 'META-INF/argentum/argentum-mod.jar'
+        )
+    }
+}
+
+tasks.named('assemble') {
+    dependsOn 'argentumJar'
+}
+
+configurations {
+    argentumArtifact { canBeConsumed = true; canBeResolved = false }
+}
+
+artifacts {
+    argentumArtifact tasks.named('argentumJar')
+}
