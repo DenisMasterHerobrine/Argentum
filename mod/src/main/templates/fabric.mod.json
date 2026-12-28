@@ -1,0 +1,25 @@
+{
+  "schemaVersion": 1,
+  "id": "${nested_id}",
+  "version": "${mod_version}",
+  "name": "${mod_name} (Minecraft ${minecraft_version})",
+  "authors": ["${mod_authors}"],
+  "license": "${mod_license}",
+  "environment": "*",
+  "entrypoints": {
+    "main": ["dev.denismasterherobrine.argentum.fabric.ArgentumFabric"]
+  },
+  "mixins": ["argentum.mixins.json"],
+  "accessWidener": "argentum.accesswidener",
+  "depends": {
+    "fabricloader": ">=${fabric_loader_minimum}",
+    "minecraft": "${minecraft_version}",
+    "argentum": "*"
+  },
+  "custom": {
+    "modmenu": {
+      "badges": ["library"],
+      "parent": "argentum"
+    }
+  }
+}

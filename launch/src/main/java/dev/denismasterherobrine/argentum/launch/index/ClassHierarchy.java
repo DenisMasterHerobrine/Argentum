@@ -14,7 +14,7 @@ public final class ClassHierarchy {
 
     private ClassHierarchy() {}
 
-    static void add(String internalName, String superName, Set<String> interfaces) {
+    public static void add(String internalName, String superName, Set<String> interfaces) {
         String[] supers;
         if (superName == null && interfaces.isEmpty()) {
             supers = NONE;
@@ -62,6 +62,40 @@ public final class ClassHierarchy {
         return s == null ? NONE : s;
     }
 
+    private static volatile Set<String> gamePackages;
+
+    // The packages (with dots) of the game and the mods. A class of any other cannot implement an interface of theirs.
+    public static void gamePackages(Set<String> packages) {
+        gamePackages = packages;
+    }
+
+    private static boolean belowGame(String internalName) {
+        Set<String> packages = gamePackages;
+        int slash = internalName.lastIndexOf('/');
+        return packages != null && slash > 0 && !packages.contains(internalName.substring(0, slash).replace('/', '.'));
+    }
+
+    // Whether a class is, or has above it, the given one; also true if a class on the way up is not known. For classes of libraries as well.
+    public static boolean mayExtend(String internalName, String target) {
+        String name = internalName;
+        for (int i = 0; i < 256; i++) {
+            if (name.equals(target)) {
+                return true;
+            }
+            if (isJdk(name)) {
+                return false;
+            }
+            String[] supers = SUPERTYPES.get(name);
+            if (supers == null || supers.length == 0) {
+                return true;
+            }
+            // The first one is the class above, the others are interfaces.
+            name = supers[0];
+        }
+        return true;
+    }
+
+    // targets: interfaces of the game or of mods, not of the libraries below them.
     public static boolean mayImplement(String internalName, Set<String> targets) {
         ArrayDeque<String> queue = new ArrayDeque<>();
         Set<String> seen = new HashSet<>();
@@ -76,7 +110,7 @@ public final class ClassHierarchy {
             }
             String[] supers = SUPERTYPES.get(name);
             if (supers == null) {
-                if (isJdk(name)) {
+                if (isJdk(name) || belowGame(name)) {
                     continue;
                 }
                 return true;

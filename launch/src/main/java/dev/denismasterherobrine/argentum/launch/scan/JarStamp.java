@@ -1,5 +1,6 @@
 package dev.denismasterherobrine.argentum.launch.scan;
 
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
@@ -11,7 +12,6 @@ import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.zip.CRC32;
 import java.util.zip.CRC32C;
-import net.neoforged.fml.loading.FMLPaths;
 
 public final class JarStamp {
     private static final int END = 0x06054b50;
@@ -19,12 +19,21 @@ public final class JarStamp {
     private static final int MAX_COMMENT = 0xFFFF;
     private static final Map<Path, Long> CONTENT = new ConcurrentHashMap<>();
 
+    private static final java.util.regex.Pattern OF_THIS_LAUNCH = java.util.regex.Pattern.compile("^\\d+_\\d{10,}_(?=.)");
+
     private JarStamp() {}
+
+    public static String stablePath(Path jar) {
+        Path path = jar.toAbsolutePath().normalize();
+        Path name = path.getFileName();
+        String stable = name == null ? null : OF_THIS_LAUNCH.matcher(name.toString()).replaceFirst("*_");
+        return stable == null || stable.equals(name.toString()) ? path.toString() : path.getParent() + java.io.File.separator + stable;
+    }
 
     public static long of(Path jar, BasicFileAttributes attributes) {
         long time = attributes.lastModifiedTime().toMillis();
         try {
-            if (!attributes.isRegularFile() || jar.toAbsolutePath().normalize().startsWith(FMLPaths.GAMEDIR.get().toAbsolutePath().normalize())) {
+            if (!attributes.isRegularFile() || jar.toAbsolutePath().normalize().startsWith(LoaderBackend.get().gameDir().toAbsolutePath().normalize())) {
                 return time;
             }
             return CONTENT.computeIfAbsent(jar, j -> {

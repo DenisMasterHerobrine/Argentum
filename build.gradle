@@ -1,3 +1,5 @@
+import groovy.json.JsonOutput
+
 plugins {
     id 'base'
 }
@@ -5,51 +7,91 @@ plugins {
 version = mod_version
 group = mod_group_id
 
+// Suffix of the projects, folders and lists of each loader -> its Minecraft versions.
+def versionsByLoader = ['': gradle.ext.minecraftVersions, '-fabric': gradle.ext.fabricVersions, '-forge': gradle.ext.forgeVersions]
+
 configurations {
     launchJar { canBeConsumed = false; canBeResolved = true }
-    modJar { canBeConsumed = false; canBeResolved = true }
+    argentumArtifact { canBeConsumed = true; canBeResolved = false }
 }
 
 dependencies {
     launchJar project(path: ':launch', configuration: 'launchArtifact')
-    modJar project(path: ':mod', configuration: 'modArtifact')
 }
 
 tasks.register('argentumJar', Jar) {
     group = 'build'
-    description = 'Builds the single distributable Argentum jar (launch component + nested mod jar).'
+    description = 'Builds the single distributable Argentum jar: the launch component and one mod jar per loader and Minecraft version.'
     archiveBaseName = mod_id
     destinationDirectory = layout.buildDirectory.dir('libs')
     duplicatesStrategy = DuplicatesStrategy.EXCLUDE
 
     def launchFiles = configurations.launchJar
-    def modFiles = configurations.modJar
-    inputs.files(launchFiles, modFiles)
-
+    dependsOn launchFiles
     from({ launchFiles.collect { zipTree(it) } }) {
         exclude 'META-INF/MANIFEST.MF'
     }
-    from(modFiles) {
-        into 'META-INF/argentum'
-        rename { 'argentum-mod.jar' }
-    }
-
     manifest {
         attributes(
                 'Automatic-Module-Name': 'dev.denismasterherobrine.argentum.launch',
                 'Implementation-Title': 'Argentum',
-                'Implementation-Version': mod_version,
-                'Argentum-Nested-Mod': 'META-INF/argentum/argentum-mod.jar'
+                'Implementation-Version': mod_version
         )
+    }
+}
+
+// The launch component reads the list of its loader to pick the mod jar of the running game.
+def versionLists = tasks.register('versionList') {
+    def folder = layout.buildDirectory.dir('generated/versions')
+    def lists = versionsByLoader.collectEntries { suffix, versions -> ["versions${suffix}.txt".toString(), versions.join('\n') + '\n'] }
+    inputs.property 'lists', lists
+    outputs.dir folder
+    doLast { lists.each { name, text -> folder.get().file(name).asFile.text = text } }
+}
+
+// Fabric Loader finds the mods in the jar through this file, and starts the launch component through its language adapter.
+def fabricMetadata = tasks.register('fabricMetadata') {
+    def file = layout.buildDirectory.file('generated/fabric/fabric.mod.json')
+    def text = JsonOutput.prettyPrint(JsonOutput.toJson([
+            schemaVersion   : 1,
+            id              : mod_id,
+            version         : mod_version,
+            name            : mod_name,
+            description     : mod_description,
+            authors         : [mod_authors],
+            license         : mod_license,
+            environment     : '*',
+            languageAdapters: [(mod_id): 'dev.denismasterherobrine.argentum.launch.fabric.ArgentumLanguageAdapter'],
+            jars            : gradle.ext.fabricVersions.collect { [file: "META-INF/argentum/${it}-fabric/argentum-mod.jar".toString()] },
+            depends         : [fabricloader: ">=${fabric_loader_minimum}".toString()]
+    ])) + '\n'
+    inputs.property 'text', text
+    outputs.file file
+    doLast { file.get().asFile.text = text }
+}
+
+tasks.named('argentumJar', Jar) {
+    from(versionLists) {
+        into 'META-INF/argentum'
+    }
+    from(fabricMetadata)
+}
+
+versionsByLoader.each { suffix, versions ->
+    versions.each { minecraft ->
+        def modJar = configurations.create("modJar_${minecraft}${suffix}") { canBeConsumed = false; canBeResolved = true }
+        dependencies.add(modJar.name, dependencies.project(path: ":mod:${minecraft}${suffix}", configuration: 'modArtifact'))
+        tasks.named('argentumJar', Jar) {
+            from(modJar) {
+                into "META-INF/argentum/${minecraft}${suffix}"
+                rename { 'argentum-mod.jar' }
+            }
+        }
     }
 }
 
 tasks.named('assemble') {
     dependsOn 'argentumJar'
-}
-
-configurations {
-    argentumArtifact { canBeConsumed = true; canBeResolved = false }
 }
 
 artifacts {

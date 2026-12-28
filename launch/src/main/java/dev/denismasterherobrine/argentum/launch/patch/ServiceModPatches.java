@@ -1,5 +1,7 @@
 package dev.denismasterherobrine.argentum.launch.patch;
 
+import cpw.mods.modlauncher.Launcher;
+import cpw.mods.modlauncher.api.IModuleLayerManager;
 import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
 import dev.denismasterherobrine.argentum.launch.discovery.EarlyJars;
@@ -48,7 +50,7 @@ public final class ServiceModPatches {
 
     private static boolean patch(String mod, String target, String anchor, UnaryOperator<byte[]> patcher, String what) {
         try {
-            Module module = Predefine.serviceModule(target.substring(0, target.lastIndexOf('.')));
+            Module module = serviceModule(target.substring(0, target.lastIndexOf('.')));
             if (module == null) {
                 return false;
             }
@@ -208,5 +210,18 @@ public final class ServiceModPatches {
 
     public static boolean isNeoForgeMod(Path jar) {
         return EarlyJars.isPlainNeoForgeMod(jar);
+    }
+
+    private static Module serviceModule(String packageName) {
+        ModuleLayer layer = Launcher.INSTANCE.findLayerManager().flatMap(m -> m.getLayer(IModuleLayerManager.Layer.SERVICE)).orElse(null);
+        if (layer == null) {
+            return null;
+        }
+        for (Module m : layer.modules()) {
+            if (m.getPackages().contains(packageName)) {
+                return m;
+            }
+        }
+        return null;
     }
 }

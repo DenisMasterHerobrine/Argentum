@@ -1,0 +1,81 @@
+import groovy.json.JsonOutput
+import groovy.json.JsonSlurper
+
+// What the projects of every loader have in common.
+def minecraft = stonecutter.current.version
+def project_ = stonecutter.current.project
+def loader = project_ == minecraft ? 'neoforge' : project_.substring(minecraft.length() + 1)
+def shared = rootProject.layout.projectDirectory.dir('mod')
+
+ext.argentumLoader = loader
+
+version = mod_version
+group = mod_group_id
+
+base {
+    archivesName = "${mod_id}-mod-${project_}"
+}
+
+configurations {
+    argentumFullJar { canBeConsumed = false; canBeResolved = true }
+    modArtifact { canBeConsumed = true; canBeResolved = false }
+}
+
+java.toolchain.languageVersion = JavaLanguageVersion.of(java_version as int)
+
+dependencies {
+    // Compile only: at runtime the game's classes see those of the launch component.
+    compileOnly project(':launch')
+    argentumFullJar project(path: ':', configuration: 'argentumArtifact')
+}
+
+stonecutter.constants.match(loader, 'neoforge', 'fabric', 'forge')
+
+// Renamed in 1.21.11.
+stonecutter.replacements.string(stonecutter.eval(minecraft, '>=1.21.11')) {
+    replace('ResourceLocation', 'Identifier')
+}
+stonecutter.replacements.string(stonecutter.eval(minecraft, '>=1.21.11')) {
+    replace('net.minecraft.Util;', 'net.minecraft.util.Util;')
+}
+
+// Forge 1.20.1 is what NeoForge came from.
+if (loader == 'forge') {
+    ['net.neoforged.neoforge.logging': 'net.minecraftforge.logging', 'net.neoforged.neoforge.registries': 'net.minecraftforge.registries', 'net.neoforged.fml': 'net.minecraftforge.fml', 'net/neoforged/fml': 'net/minecraftforge/fml'].each { neo, forge ->
+        stonecutter.replacements.string(true) { replace(neo, forge) }
+    }
+}
+
+apply from: shared.file('mixins.gradle')
+
+// The mixin config of this version: without the mixins that do not apply to it.
+var generateMixinConfig = tasks.register('generateMixinConfig') {
+    var source = shared.file('src/main/resources/argentum.mixins.json').asFile
+    var target = layout.buildDirectory.file('generated/sources/mixinConfig/argentum.mixins.json')
+    var left = project.ext.argentumMixinsLeftOut
+    var level = "JAVA_${java_version}".toString()
+    // Written by the annotation processor, which only Forge's build uses.
+    var refmap = loader == 'forge' ? "${mod_id}.refmap.json".toString() : ''
+    inputs.file source
+    inputs.property 'leftOut', left
+    inputs.property 'level', level
+    inputs.property 'refmap', refmap
+    outputs.file target
+    doLast {
+        var config = new JsonSlurper().parse(source)
+        config.compatibilityLevel = level
+        if (refmap) {
+            config.refmap = refmap
+        }
+        ['mixins', 'client', 'server'].each { side -> config[side] = config[side].findAll { !left.contains(it) } }
+        target.get().asFile.text = JsonOutput.prettyPrint(JsonOutput.toJson(config)) + '\n'
+    }
+}
+
+sourceSets.main.resources.srcDir generateMixinConfig.map { it.outputs.files.singleFile.parentFile }
+
+tasks.named('processResources') {
+    dependsOn generateMixinConfig
+    var generated = layout.buildDirectory.dir('generated/sources/mixinConfig').get().asFile.toPath()
+    filesMatching('argentum.mixins.json') { if (!it.file.toPath().startsWith(generated)) it.exclude() }
+}

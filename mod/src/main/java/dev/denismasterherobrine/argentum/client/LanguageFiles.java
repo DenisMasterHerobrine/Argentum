@@ -5,6 +5,7 @@ import dev.denismasterherobrine.argentum.LaunchBridge;
 import dev.denismasterherobrine.argentum.common.ParallelWork;
 import java.io.IOException;
 import java.io.InputStream;
+import java.lang.reflect.Method;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.IdentityHashMap;
@@ -18,6 +19,7 @@ import net.minecraft.network.chat.Component;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.Resource;
 import net.minecraft.server.packs.resources.ResourceManager;
+import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
 
 public final class LanguageFiles {
     private static final int MIN_FILES = 32;
@@ -36,7 +38,7 @@ public final class LanguageFiles {
 
     public static void begin(ResourceManager manager, List<String> languages) {
         SESSION.remove();
-        if (!LaunchBridge.feature("parallel_language_files", true)) {
+        if (!LaunchBridge.feature("parallel_language_files", true) || parserChanged()) {
             return;
         }
         Session s = new Session();
@@ -44,7 +46,7 @@ public final class LanguageFiles {
             String path = String.format(Locale.ROOT, "lang/%s.json", language);
             for (String namespace : manager.getNamespaces()) {
                 try {
-                    ResourceLocation location = ResourceLocation.fromNamespaceAndPath(namespace, path);
+                    ResourceLocation location = /*? if >=1.21 {*/ ResourceLocation.fromNamespaceAndPath(namespace, path) /*?} else {*/ /*new ResourceLocation(namespace, path) *//*?}*/;
                     List<Resource> stack = manager.getResourceStack(location);
                     s.stacks.put(location, stack);
                     for (Resource resource : stack) {
@@ -62,6 +64,18 @@ public final class LanguageFiles {
         SESSION.set(s);
     }
 
+    // A mod that patches the parser may keep state in it (owo-lib does, in static fields): its files are parsed one after another then.
+    private static boolean parserChanged() {
+        for (Method method : Language.class.getDeclaredMethods()) {
+            MixinMerged merged = method.getAnnotation(MixinMerged.class);
+            if (merged != null && !merged.mixin().startsWith("dev.denismasterherobrine.argentum.")) {
+                LogUtils.getLogger().info("Language files are parsed one after another: {} changes how they are read", merged.mixin());
+                return true;
+            }
+        }
+        return false;
+    }
+
     public static void end() {
         Session s = SESSION.get();
         SESSION.remove();
@@ -76,9 +90,11 @@ public final class LanguageFiles {
             Language.loadFromJson(in, (key, value) -> {
                 p.keys().add(key);
                 p.values().add(value);
+            //? if neoforge {
             }, (key, component) -> {
                 p.componentKeys().add(key);
                 p.components().add(component);
+            //?}
             });
             return p;
         } catch (Exception e) {

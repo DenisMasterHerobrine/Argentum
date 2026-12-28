@@ -16,6 +16,8 @@ import java.util.function.Consumer;
 import org.slf4j.Logger;
 
 public final class ParallelBaking {
+    // Held where the game or a mod expects model loading on one thread. One lock for all of it: such code calls each other.
+    public static final Object ONE_AT_A_TIME = new Object();
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final ThreadMXBean THREADS = ManagementFactory.getThreadMXBean();
     private static final long WARMUP_MAX_NANOS = 500_000_000L;

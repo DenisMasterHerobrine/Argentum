@@ -1,67 +1,38 @@
 package dev.denismasterherobrine.argentum.launch.cache;
 
-import cpw.mods.modlauncher.Launcher;
-import cpw.mods.modlauncher.serviceapi.ILaunchPluginService;
-import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
 import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
 import dev.denismasterherobrine.argentum.launch.gate.MixinSession;
 import dev.denismasterherobrine.argentum.launch.index.ClassHierarchy;
 import dev.denismasterherobrine.argentum.launch.index.ScanIndexer;
-import dev.denismasterherobrine.argentum.launch.patch.AccessTransformerIndex;
-import java.lang.invoke.MethodHandle;
-import java.lang.invoke.MethodHandles;
-import java.lang.invoke.MethodType;
-import java.nio.file.Files;
-import java.nio.file.Path;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.util.ArrayList;
 import java.util.Arrays;
-import java.util.EnumMap;
-import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
-import java.util.TreeMap;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import java.util.function.Function;
-import net.neoforged.fml.loading.FMLLoader;
-import net.neoforged.fml.loading.FMLPaths;
+import java.util.function.Supplier;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.ClassVisitor;
-import org.objectweb.asm.Handle;
 import org.objectweb.asm.MethodVisitor;
 import org.objectweb.asm.Opcodes;
 import org.objectweb.asm.Type;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.spongepowered.asm.mixin.MixinEnvironment;
 
-public final class ClassCache {
-    private static final Logger LOG = LoggerFactory.getLogger("argentum/cache");
-    private static final int FORMAT = 3;
-
-    private enum Rule { PURE, ACCESS_TRANSFORMER, MIXIN, UNCHANGED_ONLY, NEVER_CLAIMS }
+public abstract class ClassCache {
+    protected static final Logger LOG = LoggerFactory.getLogger("argentum/cache");
+    protected static final int FORMAT = 3;
 
     private static volatile ClassCache instance;
 
-    private final ClassCacheStore store;
-    private final Object pluginHandler;
-    private final Object transformStore;
-    private final Object auditTrail;
-    private final MethodHandle computeSet;
-    private final MethodHandle needsTransforming;
-    private final Map<String, Rule> pluginRules = new HashMap<>();
-    private final Map<String, Long> pluginFingerprints = new HashMap<>();
-    private static final Map<String, String> UNCHANGED_ONLY_MARKERS = Map.of("jasione", "me/decce/jasione/");
-    private final Map<String, List<Object>> transformersByClass;
-    private final MixinCacheSupport mixin;
-    private final Silicium silicium;
-    private Jasione jasione;
-    private final boolean verify;
-    private final boolean hotLambdaFix = LaunchConfig.get().feature("mod_runtime_fixes");
-    private volatile boolean active = true;
+    protected final ClassCacheStore store;
+    protected final MixinCacheSupport mixin;
+    protected final boolean verify;
+    protected volatile boolean active = true;
 
     private final AtomicLong hits = new AtomicLong();
     private final AtomicLong stored = new AtomicLong();
@@ -95,15 +66,6 @@ public final class ClassCache {
     private final AtomicLong missInputChanged = new AtomicLong();
     private final AtomicLong missKeyChanged = new AtomicLong();
 
-    private static String claimsSummary(EnumMap<ILaunchPluginService.Phase, List<ILaunchPluginService>> claims) {
-        StringBuilder sb = new StringBuilder();
-        claims.forEach((phase, plugins) -> {
-            for (ILaunchPluginService p : plugins) {
-                sb.append(p.name()).append(':').append(phase.name().charAt(0)).append(' ');
-            }
-        });
-        return sb.toString().trim();
-    }
     private final AtomicLong bytesHits = new AtomicLong();
     private final AtomicLong verifyChecked = new AtomicLong();
     private final Map<String, AtomicLong> uncacheable = new ConcurrentHashMap<>();
@@ -111,183 +73,9 @@ public final class ClassCache {
     private final long loadNanos;
     private final int initialSize;
 
-    private ClassCache(ClassCacheStore store, long loadNanos, Object pluginHandler, Object transformStore, Object auditTrail, MethodHandle computeSet,
-                       MethodHandle needsTransforming, Map<String, List<Object>> transformersByClass, MixinCacheSupport mixin, Silicium silicium,
-                       boolean verify) {
-        this.store = store;
-        this.initialSize = store.size();
-        this.loadNanos = loadNanos;
-        this.pluginHandler = pluginHandler;
-        this.transformStore = transformStore;
-        this.auditTrail = auditTrail;
-        this.computeSet = computeSet;
-        this.needsTransforming = needsTransforming;
-        this.transformersByClass = transformersByClass;
-        this.mixin = mixin;
-        this.silicium = silicium;
-        this.verify = verify;
-    }
+    protected static final int COMPUTING_FRAMES = 2;
 
-    public static void install(ClassLoader gameLoader) {
-        LaunchConfig config = LaunchConfig.get();
-        if (config.disabled || instance != null) {
-            return;
-        }
-        if (!config.feature("class_cache")) {
-            if (ClassPreloader.enabled()) {
-                try {
-                    ClassTransformerHook.install(gameLoader, args -> {
-                        if ("classloading".equals(args[3]) && ((byte[]) args[1]).length > 0) {
-                            ClassPreloader.record((String) args[2]);
-                        }
-                        declineOnPreloader((String) args[2]);
-                        return null;
-                    });
-                } catch (Throwable t) {
-                    LOG.info("Class preloading cannot record loaded classes ({})", t.toString());
-                }
-            }
-            return;
-        }
-        long start = System.nanoTime();
-        try {
-            MethodHandles.Lookup lookup = Internals.lookup();
-            Object transformer = Internals.getField(gameLoader, gameLoader.getClass(), "classTransformer",
-                    Class.forName("cpw.mods.modlauncher.ClassTransformer", false, Launcher.class.getClassLoader()));
-            Class<?> ctClass = transformer.getClass();
-            Class<?> phClass = Class.forName("cpw.mods.modlauncher.LaunchPluginHandler", false, ctClass.getClassLoader());
-            Class<?> tsClass = Class.forName("cpw.mods.modlauncher.TransformStore", false, ctClass.getClassLoader());
-            Class<?> atClass = Class.forName("cpw.mods.modlauncher.TransformerAuditTrail", false, ctClass.getClassLoader());
-            Object pluginHandler = lookup.findGetter(ctClass, "pluginHandler", phClass).invoke(transformer);
-            Object store = lookup.findGetter(ctClass, "transformers", tsClass).invoke(transformer);
-            Object audit = lookup.findGetter(ctClass, "auditTrail", atClass).invoke(transformer);
-            MethodHandle computeSet = lookup.findVirtual(phClass, "computeLaunchPluginTransformerSet",
-                    MethodType.methodType(EnumMap.class, Type.class, boolean.class, String.class, atClass));
-            MethodHandle needs = lookup.findVirtual(tsClass, "needsTransforming", MethodType.methodType(boolean.class, String.class));
-            Map<String, List<Object>> transformers = transformersByClass(lookup, store);
-            MixinCacheSupport mixinSupport = null;
-            if (config.feature("class_cache_mixin")) {
-                try {
-                    mixinSupport = new MixinCacheSupport();
-                } catch (Throwable t) {
-                    LOG.info("Class cache keeps no classes that mixins change: Mixin internals differ ({})", t.toString());
-                }
-            }
-            Silicium silicium = Silicium.find(transformers);
-            Path dir = FMLPaths.GAMEDIR.get().resolve(".argentum").resolve("classes");
-            long env = environmentHash(pluginHandler, lookup, phClass);
-            ClassCacheStore cacheStore = ClassCacheStore.open(dir, env, EarlyCache.takeStore());
-            ClassCache cache = new ClassCache(cacheStore, System.nanoTime() - start, pluginHandler, store, audit, computeSet, needs, transformers,
-                    mixinSupport, silicium, config.verify);
-            cache.configureRules(pluginHandler, lookup, phClass);
-            ClassTransformerHook.install(gameLoader, cache::hook);
-            instance = cache;
-            StartupTimeline.addSection(cache::report);
-            StartupTimeline.onFinish(() -> {
-                cache.hierarchyKnown();
-                cacheStore.flush(false, 30_000);
-            });
-            Runtime.getRuntime().addShutdownHook(new Thread(() -> cacheStore.flush(true, 15_000), "argentum-class-cache-shutdown"));
-            StartupTimeline.mark(String.format(Locale.ROOT, "class_cache.open (%d classes, %d MB, %d ms)", cacheStore.size(),
-                    cacheStore.loadedBytes() >> 20, (System.nanoTime() - start) / 1_000_000));
-        } catch (Throwable t) {
-            LOG.warn("Class cache unavailable (ModLauncher internals differ); classes are transformed as usual", t);
-        }
-    }
-
-    private static Map<String, List<Object>> transformersByClass(MethodHandles.Lookup lookup, Object store) throws Throwable {
-        ClassLoader cl = store.getClass().getClassLoader();
-        Class<?> listClass = Class.forName("cpw.mods.modlauncher.TransformList", false, cl);
-        Class<?> labelClass = Class.forName("cpw.mods.modlauncher.TransformTargetLabel", false, cl);
-        Map<?, ?> lists = (Map<?, ?>) lookup.findGetter(store.getClass(), "transformers", Map.class).invoke(store);
-        MethodHandle listMap = lookup.findGetter(listClass, "transformers", Map.class);
-        MethodHandle labelClassName = lookup.findGetter(labelClass, "className", Type.class);
-        Class<?> holderClass = Class.forName("cpw.mods.modlauncher.TransformerHolder", false, cl);
-        Class<?> transformerApi = Class.forName("cpw.mods.modlauncher.api.ITransformer", false, cl);
-        MethodHandle wrapped = lookup.findGetter(holderClass, "wrapped", transformerApi);
-        Map<String, List<Object>> byClass = new HashMap<>();
-        for (Object list : lists.values()) {
-            for (Map.Entry<?, ?> e : ((Map<?, ?>) listMap.invoke(list)).entrySet()) {
-                Type type = (Type) labelClassName.invoke(e.getKey());
-                List<Object> forClass = byClass.computeIfAbsent(type.getInternalName(), k -> new ArrayList<>());
-                for (Object t : (List<?>) e.getValue()) {
-                    while (holderClass.isInstance(t)) {
-                        t = wrapped.invoke(t);
-                    }
-                    if (!forClass.contains(t)) {
-                        forClass.add(t);
-                    }
-                }
-            }
-        }
-        return byClass;
-    }
-
-    private void configureRules(Object pluginHandler, MethodHandles.Lookup lookup, Class<?> phClass) throws Throwable {
-        Map<?, ?> plugins = (Map<?, ?>) lookup.findGetter(phClass, "plugins", Map.class).invoke(pluginHandler);
-        for (Map.Entry<?, ?> e : plugins.entrySet()) {
-            String name = (String) e.getKey();
-            ILaunchPluginService plugin = (ILaunchPluginService) e.getValue();
-            Rule rule = switch (name) {
-                case "runtimedistcleaner" -> Rule.PURE;
-                case "connector_pre_launch" -> Rule.PURE;
-                case "accesstransformer" -> Rule.ACCESS_TRANSFORMER;
-                case "mixin" -> Rule.MIXIN;
-                case "slf4jfixer", CacheLaunchPlugin.NAME -> Rule.NEVER_CLAIMS;
-                case "jasione" -> Rule.UNCHANGED_ONLY;
-                default -> null;
-            };
-            if (rule != null) {
-                pluginRules.put(name, rule);
-                if (rule == Rule.UNCHANGED_ONLY) {
-                    long fp = ClassBytes.mix(Fingerprints.codeSource(plugin.getClass()), Fingerprints.configFiles(name));
-                    if (name.equals("jasione")) {
-                        fp = ClassBytes.mix(fp, dev.denismasterherobrine.argentum.launch.patch.ServiceModPatches.jasionePatched() ? 1 : 0);
-                        jasione = Jasione.find(plugin);
-                    }
-                    pluginFingerprints.put(name, fp);
-                } else if (rule == Rule.PURE && !name.equals("runtimedistcleaner")) {
-                    pluginFingerprints.put(name, Fingerprints.codeSource(plugin.getClass()));
-                }
-            }
-        }
-    }
-
-    private static long environmentHash(Object pluginHandler, MethodHandles.Lookup lookup, Class<?> phClass) throws Throwable {
-        long h = 0x0123456789ABCDEFL;
-        h = ClassBytes.mixStrong(h, "format-" + FORMAT);
-        h = ClassBytes.mixStrong(h, String.valueOf(ClassCache.class.getPackage().getImplementationVersion()));
-        h = ClassBytes.mix(h, Fingerprints.codeSource(ClassCache.class));
-        h = ClassBytes.mixStrong(h, System.getProperty("java.vm.version"));
-        h = ClassBytes.mixStrong(h, String.valueOf(Launcher.class.getPackage().getImplementationVersion()));
-        h = ClassBytes.mix(h, Fingerprints.codeSource(Launcher.class));
-        h = ClassBytes.mix(h, Fingerprints.codeSource(FMLLoader.class));
-        h = ClassBytes.mix(h, Fingerprints.codeSource(MixinEnvironment.class));
-        h = ClassBytes.mix(h, Fingerprints.codeSource(ClassReader.class));
-        h = ClassBytes.mixStrong(h, String.valueOf(FMLLoader.getDist()));
-        h = ClassBytes.mixStrong(h, "mod_runtime_fixes=" + LaunchConfig.get().feature("mod_runtime_fixes"));
-        try {
-            h = ClassBytes.mixStrong(h, FMLLoader.versionInfo().neoForgeVersion());
-            h = ClassBytes.mixStrong(h, FMLLoader.versionInfo().mcVersion());
-        } catch (Throwable ignored) {
-            // covered by the loader jars above
-        }
-        Map<?, ?> plugins = (Map<?, ?>) lookup.findGetter(phClass, "plugins", Map.class).invoke(pluginHandler);
-        for (Object name : new TreeMap<>(plugins).keySet()) {
-            h = ClassBytes.mixStrong(h, (String) name);
-            h = ClassBytes.mixStrong(h, plugins.get(name).getClass().getName());
-        }
-        for (String prop : new java.util.TreeSet<>(System.getProperties().stringPropertyNames())) {
-            if (prop.startsWith("mixin.")) {
-                h = ClassBytes.mixStrong(h, prop + "=" + System.getProperty(prop));
-            }
-        }
-        return h;
-    }
-
-    private static final int COMPUTING_FRAMES = 2;
-
-    private static int reasonId(String reason) {
+    protected static int reasonId(String reason) {
         return switch (reason) {
             case "classloading" -> 0;
             case "mixin" -> 1;
@@ -296,65 +84,114 @@ public final class ClassCache {
         };
     }
 
-    private static final class Plan {
-        long key;
-        boolean mixinClaims;
-        boolean duringMixin;
-        boolean unchangedOnly;
-        String unchangedMarker;
-        boolean jasione;
-        boolean silicium;
-        List<Object> mixins;
-        List<MixinCacheSupport.Recorder> recorders = List.of();
-        String why;
+    protected static final class Plan {
+        public Plan() {}
+
+        public long key;
+        public boolean mixinClaims;
+        public boolean duringMixin;
+        public boolean unchangedOnly;
+        public String unchangedMarker;
+        public boolean jasione;
+        public boolean silicium;
+        public List<Object> mixins;
+        public List<MixinCacheSupport.Recorder> recorders = List.of();
+        public String why;
+        // A preloading thread is loading the class: what involves Mixin has to wait until it is not.
+        public boolean outside;
+        // It is not now: the class is served if it is kept, and never made.
+        public boolean ahead;
+        // Whatever the loader's part needs again when the class is served.
+        public Object owner;
     }
 
-    private Object hook(Object[] args) {
-        byte[] input = (byte[]) args[1];
-        String name = (String) args[2];
-        String reason = (String) args[3];
-        int reasonId = reasonId(reason);
-        if (reasonId == 0 && input.length > 0) {
-            ClassPreloader.record(name);
-        }
-        if (!active || input.length == 0 || reasonId < 0) {
-            declineOnPreloader(name);
-            return null;
-        }
-        String internal = name.replace('.', '/');
-        Type type = Type.getObjectType(internal);
-        Plan plan;
-        long inputHash;
-        String uncachedWhy = null;
-        EnumMap<ILaunchPluginService.Phase, List<ILaunchPluginService>> claims;
-        try {
-            @SuppressWarnings("unchecked")
-            EnumMap<ILaunchPluginService.Phase, List<ILaunchPluginService>> found =
-                    (EnumMap<ILaunchPluginService.Phase, List<ILaunchPluginService>>) computeSet.invoke(pluginHandler, type, false, reason, auditTrail);
-            claims = found;
-            boolean needs = (boolean) needsTransforming.invoke(transformStore, internal);
-            if (claims.isEmpty() && !needs) {
-                return input;
+    protected ClassCache(ClassCacheStore store, long loadNanos, MixinCacheSupport mixin, boolean verify) {
+        this.store = store;
+        this.initialSize = store.size();
+        this.loadNanos = loadNanos;
+        this.mixin = mixin;
+        this.verify = verify;
+    }
+
+    protected static boolean installed() {
+        return instance != null;
+    }
+
+    protected static MixinCacheSupport mixinSupport(LaunchConfig config) {
+        if (config.feature("class_cache_mixin")) {
+            try {
+                return new MixinCacheSupport();
+            } catch (Throwable t) {
+                LOG.info("Class cache keeps no classes that mixins change: Mixin internals differ ({})", t.toString());
             }
-            plan = plan(internal, name, reasonId, claims, needs);
-            if (plan.why != null) {
-                uncacheable.computeIfAbsent(plan.why, k -> new AtomicLong()).incrementAndGet();
-                uncachedWhy = plan.why;
-            }
-        } catch (Throwable t) {
-            disable(t);
-            declineOnPreloader(name);
-            return null;
         }
-        if (uncachedWhy != null) {
-            declineOnPreloader(name);
+        return null;
+    }
+
+    protected void started(long start) {
+        instance = this;
+        StartupTimeline.addSection(this::report);
+        StartupTimeline.onFinish(() -> {
+            hierarchyKnown();
+            store.flush(false, 30_000);
+        });
+        Runtime.getRuntime().addShutdownHook(new Thread(() -> store.flush(true, 15_000), "argentum-class-cache-shutdown"));
+        StartupTimeline.mark(String.format(Locale.ROOT, "class_cache.open (%d classes, %d MB, %d ms)", store.size(),
+                store.loadedBytes() >> 20, (System.nanoTime() - start) / 1_000_000));
+    }
+
+    protected static long mixinProperties(long h) {
+        for (String prop : new java.util.TreeSet<>(System.getProperties().stringPropertyNames())) {
+            if (prop.startsWith("mixin.")) {
+                h = ClassBytes.mixStrong(h, prop + "=" + System.getProperty(prop));
+            }
+        }
+        return h;
+    }
+
+    // The class as the loader makes it.
+    protected interface Original {
+        byte[] transform();
+    }
+
+    // What only one loader's plugins need repeated; stored with the class.
+    protected byte[] ownReplayData(Plan plan, byte[] out) {
+        return null;
+    }
+
+    // Null: the class cannot be kept.
+    protected List<String> holders(Plan plan, byte[] out) {
+        return List.of();
+    }
+
+    protected boolean replayOwn(Plan plan, Type type, byte[] out, Extra extra, boolean changed) throws Throwable {
+        return extra.silicium() == null && extra.enums().isEmpty();
+    }
+
+    protected void served(Plan plan, Type type, boolean changed) throws Throwable {}
+
+    protected byte[] adjusted(String internal, int reasonId, byte[] out) {
+        return out;
+    }
+
+    // Null: the loader's own way, because the cache has just been switched off.
+    // again: the same for a plan with ahead set.
+    protected byte[] cached(byte[] input, String name, String reason, int reasonId, Type type, Plan plan, Original original, Supplier<byte[]> again) {
+        if (plan.outside) {
+            return ClassPreloader.madeOutside(reasonId + name, input, again);
+        }
+        String internal = type.getInternalName();
+        if (plan.why != null) {
+            uncacheable.computeIfAbsent(plan.why, k -> new AtomicLong()).incrementAndGet();
+            leaveToOthers(plan, name);
             long t0 = System.nanoTime();
-            byte[] out = original(args, input, name, reason);
+            byte[] out = original.transform();
             long spent = System.nanoTime() - t0;
-            uncacheableNanos.computeIfAbsent(uncachedWhy, k -> new AtomicLong()).addAndGet(spent);
-            slow(name, uncachedWhy, spent);
-            return hotLambdas(internal, reasonId) ? fixHotLambdas(out) : out;
+            uncacheableNanos.computeIfAbsent(plan.why, k -> new AtomicLong()).addAndGet(spent);
+            slow(name, plan.why, spent);
+            return adjusted(internal, reasonId, out);
         }
+        long inputHash;
         try {
             inputHash = ClassBytes.hash(input);
             plan.key = ClassBytes.mix(ClassBytes.mix(plan.key, reasonId), 0x5bd1e995L);
@@ -370,26 +207,23 @@ public final class ClassCache {
                 } else {
                     long n = missKeyChanged.incrementAndGet();
                     if (n <= 10) {
-                        LOG.debug("Class cache: {} was kept under another key (mixins: {}, plugins: {})", name,
-                                plan.mixins == null ? "-" : plan.mixins.size(), claimsSummary(claims));
+                        LOG.debug("Class cache: {} was kept under another key (mixins: {})", name, plan.mixins == null ? "-" : plan.mixins.size());
                     }
                 }
             }
         } catch (Throwable t) {
             disable(t);
-            declineOnPreloader(name);
+            leaveToOthers(plan, name);
             return null;
         }
         if (verify || plan.mixinClaims) {
-            declineOnPreloader(name);
+            leaveToOthers(plan, name);
         }
         long t0 = System.nanoTime();
-        byte[] out = original(args, input, name, reason);
+        byte[] out = original.transform();
         long spent = System.nanoTime() - t0;
         missNanos.addAndGet(spent);
-        if (hotLambdas(internal, reasonId)) {
-            out = fixHotLambdas(out);
-        }
+        out = adjusted(internal, reasonId, out);
         try {
             lastTransformNanos.set(spent);
             record(plan, name, reasonId, input, inputHash, out);
@@ -399,127 +233,31 @@ public final class ClassCache {
         return out;
     }
 
-    private static void declineOnPreloader(String name) {
-        if (ClassPreloader.onWorker() && !dev.denismasterherobrine.argentum.launch.gate.GatedTransformationHandler.knownUntargeted(name)) {
+    protected static void declineOnPreloader(String name) {
+        if (ClassPreloader.loading() && !LoaderBackend.get().mixinUntargeted(name)) {
             throw ClassPreloader.Declined.INSTANCE;
         }
     }
 
-    private static byte[] original(Object[] args, byte[] input, String name, String reason) {
-        try {
-            return (byte[]) ClassTransformerHook.original.invoke(args[0], input, name, reason);
-        } catch (RuntimeException | Error e) {
-            throw e;
-        } catch (Throwable t) {
-            throw new IllegalStateException(t);
+    private static void leaveToOthers(Plan plan, String name) {
+        if (plan.ahead) {
+            throw ClassPreloader.Declined.INSTANCE;
         }
+        declineOnPreloader(name);
     }
 
-    private boolean hotLambdas(String internal, int reasonId) {
-        return hotLambdaFix && silicium != null && reasonId == 0 && internal.equals(Silicium.HOT_LAMBDA_CLASS);
-    }
-
-    private static byte[] fixHotLambdas(byte[] out) {
-        if (out == null || out.length == 0) {
-            return out;
-        }
-        try {
-            byte[] fixed = Silicium.restoreHotLambdas(out);
-            if (fixed != out) {
-                StartupTimeline.mark("compat.silicium.hot_lambdas restored (" + Silicium.HOT_LAMBDA_CLASS + ")");
-            }
-            return fixed;
-        } catch (Throwable t) {
-            LOG.debug("Could not restore the lambdas of {}", Silicium.HOT_LAMBDA_CLASS, t);
-            return out;
-        }
-    }
-
-    private Plan plan(String internal, String dotted, int reasonId, EnumMap<ILaunchPluginService.Phase, List<ILaunchPluginService>> claims, boolean needs)
-            throws Throwable {
-        Plan plan = new Plan();
-        long key = 0x6A09E667F3BCC909L;
-        for (Map.Entry<ILaunchPluginService.Phase, List<ILaunchPluginService>> e : claims.entrySet()) {
-            for (ILaunchPluginService plugin : e.getValue()) {
-                String pluginName = plugin.name();
-                Rule rule = pluginRules.get(pluginName);
-                if (rule == null) {
-                    plan.why = "launch plugin " + pluginName;
-                    return plan;
-                }
-                if (pluginName.equals("runtimedistcleaner")) {
-                    continue;
-                }
-                if (rule == Rule.MIXIN && (dev.denismasterherobrine.argentum.launch.gate.GatedTransformationHandler.knownUntargeted(dotted)
-                        || reasonId == COMPUTING_FRAMES && dev.denismasterherobrine.argentum.launch.gate.GatedTransformationHandler.leavesFrameReads())) {
-                    continue;
-                }
-                key = ClassBytes.mixStrong(ClassBytes.mix(key, e.getKey().ordinal()), pluginName);
-                switch (rule) {
-                    case ACCESS_TRANSFORMER -> {
-                        long fp = AccessTransformerIndex.fingerprint(internal);
-                        if (fp == 0) {
-                            plan.why = "access transformers not indexed";
-                            return plan;
-                        }
-                        key = ClassBytes.mix(key, fp);
-                    }
-                    case MIXIN -> plan.mixinClaims = true;
-                    case UNCHANGED_ONLY -> {
-                        if (jasione != null && pluginName.equals("jasione")) {
-                            plan.jasione = true;
-                        } else {
-                            plan.unchangedOnly = true;
-                            plan.unchangedMarker = UNCHANGED_ONLY_MARKERS.get(pluginName);
-                        }
-                        key = ClassBytes.mix(key, pluginFingerprints.getOrDefault(pluginName, 0L));
-                    }
-                    case NEVER_CLAIMS -> {
-                        plan.why = "launch plugin " + pluginName;
-                        return plan;
-                    }
-                    case PURE -> key = ClassBytes.mix(key, pluginFingerprints.getOrDefault(pluginName, 0L));
-                }
-            }
-        }
-        if (needs) {
-            List<Object> transformers = transformersByClass.get(internal);
-            if (transformers == null || transformers.isEmpty()) {
-                plan.why = "transformer not indexed";
+    protected Plan withMixins(Plan plan, String internal, String dotted, long key) throws Throwable {
+        if (plan.mixinClaims) {
+            if (ClassPreloader.loading()) {
+                plan.outside = true;
                 return plan;
             }
-            for (Object t : transformers) {
-                String cls = t.getClass().getName();
-                if (cls.startsWith("net.neoforged.neoforge.coremods.")) {
-                    key = ClassBytes.mixStrong(key, cls);
-                } else if (cls.startsWith("net.neoforged.coremod.transformer.CoreMod")) {
-                    long script = ScriptCoremods.key(t);
-                    if (script == 0) {
-                        plan.why = "coremod " + cls;
-                        return plan;
-                    }
-                    key = ClassBytes.mix(ClassBytes.mixStrong(key, cls), script);
-                } else if (cls.equals("org.sinytra.connector.ConnectorCoremods$BaseTransformer")) {
-                    key = ClassBytes.mix(ClassBytes.mixStrong(key, cls), Fingerprints.codeSource(t.getClass()));
-                    key = ClassBytes.mixStrong(key, String.valueOf(((cpw.mods.modlauncher.api.ITransformer<?>) t).targets()));
-                } else if (silicium != null && silicium.is(t)) {
-                    int flags = silicium.flags(internal);
-                    key = ClassBytes.mix(ClassBytes.mixStrong(key, cls), flags);
-                    key = ClassBytes.mix(key, silicium.fingerprint);
-                    plan.silicium = true;
-                } else {
-                    plan.why = "coremod " + cls;
-                    return plan;
-                }
-            }
-        }
-        if (plan.mixinClaims) {
             if (mixin == null) {
                 plan.why = "mixin (class_cache_mixin off)";
                 return plan;
             }
             if (!mixin.settled()) {
-                if (!dev.denismasterherobrine.argentum.launch.gate.GatedTransformationHandler.heldByCurrentThread() || !mixin.passesUntouched(dotted)) {
+                if (!LoaderBackend.get().mixinHeldByCurrentThread() || !mixin.passesUntouched(dotted)) {
                     plan.why = "mixin (configs not prepared yet)";
                     return plan;
                 }
@@ -598,17 +336,11 @@ public final class ClassCache {
                 }
             }
             if ("classloading".equals(reason)) {
-                MixinCacheSupport.trackLoad(type, reason);
+                LoaderBackend.get().mixinLoaded(type, reason);
             }
         }
-        if (plan.silicium && e.kind == ClassCacheStore.BYTES) {
-            silicium.replay(type.getInternalName(), extra.silicium());
-        }
-        if (!extra.enums().isEmpty()) {
-            if (!plan.jasione) {
-                return null;
-            }
-            jasione.replay(type.getClassName(), out, extra.enums());
+        if (!replayOwn(plan, type, out, extra, e.kind == ClassCacheStore.BYTES)) {
+            return null;
         }
         // Last: nothing after this may send the class back through the pipeline.
         for (int i = 0; i < extra.records().size(); i++) {
@@ -618,6 +350,7 @@ public final class ClassCache {
             }
             recordsReplayed.incrementAndGet();
         }
+        served(plan, type, e.kind == ClassCacheStore.BYTES);
         store.touch(e);
         hits.incrementAndGet();
         if (e.kind == ClassCacheStore.BYTES) {
@@ -664,13 +397,10 @@ public final class ClassCache {
                 renames = plan.mixins == null ? List.of() : mixin.renames(plan.mixins, SESSION_NAME);
             }
         }
-        List<String> enums = List.of();
-        if (!unchanged && plan.jasione) {
-            enums = Jasione.enums(out);
-            if (enums == null) {
-                notKept("rewritten by jasione (holders unknown)", name);
-                return;
-            }
+        List<String> enums = unchanged ? List.of() : holders(plan, out);
+        if (enums == null) {
+            notKept("rewritten by jasione (holders unknown)", name);
+            return;
         }
         List<Record> records = List.of();
         if (!plan.recorders.isEmpty()) {
@@ -688,13 +418,26 @@ public final class ClassCache {
         if (deps == -1) {
             return;
         }
-        byte[] extra = unchanged ? new byte[0] : Extra.write(plan.silicium ? silicium.replayData(out) : null, renames, enums, records);
+        byte[] extra = unchanged ? new byte[0] : Extra.write(ownReplayData(plan, out), renames, enums, records);
         store.put(new ClassCacheStore.Pending(name, reasonId, inputHash, plan.key, deps,
                 unchanged ? ClassCacheStore.UNCHANGED : ClassCacheStore.BYTES, unchanged ? null : out, extra));
         stored.incrementAndGet();
     }
 
-    private record Record(String recorder, byte[] data) {}
+    private static boolean refersTo(byte[] out, String packagePrefix) {
+        List<String> refs = ClassBytes.classReferences(out);
+        if (refs == null) {
+            return true;
+        }
+        for (String r : refs) {
+            if (r.startsWith(packagePrefix)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    protected record Record(String recorder, byte[] data) {}
 
     private static boolean recordsMatch(List<MixinCacheSupport.Recorder> recorders, List<Record> records) {
         if (recorders.size() != records.size()) {
@@ -708,7 +451,7 @@ public final class ClassCache {
         return true;
     }
 
-    private record Extra(byte[] silicium, List<MixinCacheSupport.Rename> renames, List<String> enums, List<Record> records) {
+    protected record Extra(byte[] silicium, List<MixinCacheSupport.Rename> renames, List<String> enums, List<Record> records) {
         static final Extra NONE = new Extra(null, List.of(), List.of(), List.of());
 
         static byte[] write(byte[] silicium, List<MixinCacheSupport.Rename> renames, List<String> enums, List<Record> records) throws java.io.IOException {
@@ -824,19 +567,6 @@ public final class ClassCache {
         }
     }
 
-    private static boolean refersTo(byte[] out, String packagePrefix) {
-        List<String> refs = ClassBytes.classReferences(out);
-        if (refs == null) {
-            return true;
-        }
-        for (String r : refs) {
-            if (r.startsWith(packagePrefix)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     static boolean warm() {
         ClassCache c = instance;
         return c != null && c.initialSize > 0;
@@ -938,7 +668,7 @@ public final class ClassCache {
         return h;
     }
 
-    private void disable(Throwable t) {
+    protected void disable(Throwable t) {
         if (active) {
             active = false;
             LOG.warn("Class cache disabled for this launch", t);
@@ -978,392 +708,5 @@ public final class ClassCache {
 
     private static String shorten(String s) {
         return s.length() <= 38 ? s : "..." + s.substring(s.length() - 35);
-    }
-
-    static final class Jasione {
-        private static final String PLUGIN = "me.decce.jasione.service.forgelike.LaunchPluginServiceImpl";
-        private static final String HOLDERS = "me/decce/jasione/cached/";
-
-        private final Object plugin;
-        private final MethodHandle findModule, addReads, gameLoader, classExists, generateFor, defineClass;
-        private final Set<String> defined = ConcurrentHashMap.newKeySet();
-        private final Set<Module> reading = ConcurrentHashMap.newKeySet();
-
-        private Jasione(Object plugin, MethodHandle findModule, MethodHandle addReads, MethodHandle gameLoader, MethodHandle classExists,
-                        MethodHandle generateFor, MethodHandle defineClass) {
-            this.plugin = plugin;
-            this.findModule = findModule;
-            this.addReads = addReads;
-            this.gameLoader = gameLoader;
-            this.classExists = classExists;
-            this.generateFor = generateFor;
-            this.defineClass = defineClass;
-        }
-
-        static Jasione find(ILaunchPluginService plugin) {
-            if (!plugin.getClass().getName().equals(PLUGIN)) {
-                return null;
-            }
-            try {
-                MethodHandles.Lookup l = Internals.lookup();
-                ClassLoader cl = plugin.getClass().getClassLoader();
-                String pkg = "me.decce.jasione.service.transform.";
-                Class<?> reflection = Class.forName(pkg + "ReflectionUtil", true, cl);
-                Class<?> constants = Class.forName(pkg + "TransformationConstants", true, cl);
-                Class<?> generator = Class.forName(pkg + "CacheClassGenerator", true, cl);
-                Class<?> core = Class.forName("me.decce.jasione.core.Jasione", true, cl);
-                Class<?> configClass = Class.forName("me.decce.jasione.core.JasioneConfig", true, cl);
-                Object config = l.findStatic(core, "getConfig", MethodType.methodType(configClass)).invoke();
-                if ((boolean) l.findGetter(configClass, "printOptimization", boolean.class).invoke(config)
-                        || (boolean) l.findGetter(configClass, "dumpClasses", boolean.class).invoke(config)) {
-                    return null;
-                }
-                String cacheName = (String) l.findStatic(constants, "cacheClassName", MethodType.methodType(String.class, String.class)).invoke("a/B");
-                if (!cacheName.equals(HOLDERS + "a/B")) {
-                    return null;
-                }
-                return new Jasione(plugin,
-                        l.findVirtual(plugin.getClass(), "findModule", MethodType.methodType(Module.class, String.class)),
-                        l.findStatic(reflection, "addReadsAllUnnamed", MethodType.methodType(void.class, Module.class)),
-                        l.findStatic(constants, "findClassLoaderForCacheClass", MethodType.methodType(ClassLoader.class)),
-                        l.findStatic(reflection, "classExists", MethodType.methodType(boolean.class, ClassLoader.class, String.class)),
-                        l.findStatic(generator, "generateFor", MethodType.methodType(byte[].class, String.class, int.class)),
-                        l.findStatic(reflection, "defineClass", MethodType.methodType(Class.class, ClassLoader.class, String.class, byte[].class)));
-            } catch (Throwable t) {
-                LOG.info("Jasione is not the expected shape ({}); classes it changes are not kept", t.toString());
-                return null;
-            }
-        }
-
-        static List<String> enums(byte[] out) {
-            List<String> refs = ClassBytes.classReferences(out);
-            if (refs == null) {
-                return null;
-            }
-            List<String> enums = new ArrayList<>(2);
-            for (String r : refs) {
-                if (r.startsWith(HOLDERS)) {
-                    enums.add(r.substring(HOLDERS.length()));
-                }
-            }
-            return enums;
-        }
-
-        void replay(String className, byte[] out, List<String> enums) throws Throwable {
-            ClassLoader loader = null;
-            for (String e : enums) {
-                if (defined.contains(e)) {
-                    continue;
-                }
-                if (loader == null) {
-                    loader = (ClassLoader) gameLoader.invoke();
-                }
-                String holder = (HOLDERS + e).replace('/', '.');
-                if (!(boolean) classExists.invoke(loader, holder)) {
-                    int version = (out[4] & 0xFF) << 24 | (out[5] & 0xFF) << 16 | (out[6] & 0xFF) << 8 | out[7] & 0xFF;
-                    byte[] bytes = (byte[]) generateFor.invoke(e, version);
-                    try {
-                        Class<?> ignored = (Class<?>) defineClass.invoke(loader, holder, bytes);
-                    } catch (LinkageError alreadyDefined) {
-                        // another thread was faster
-                    }
-                }
-                defined.add(e);
-            }
-            Module module = (Module) findModule.invoke(plugin, className);
-            if (module != null && reading.add(module)) {
-                addReads.invoke(module);
-            }
-        }
-    }
-
-    static final class Silicium {
-        private static final String TRANSFORMER = "dev.denismasterherobrine.silicium.coremod.SiliciumTransformer";
-        private final Class<?> transformerClass;
-        private final Map<String, Integer> classes;
-        private final MethodHandle transformed;
-        private final MethodHandle lambdasRewritten;
-        final long fingerprint;
-
-        private Silicium(Class<?> transformerClass, Map<String, Integer> classes, MethodHandle transformed, MethodHandle lambdasRewritten, long fingerprint) {
-            this.transformerClass = transformerClass;
-            this.classes = classes;
-            this.transformed = transformed;
-            this.lambdasRewritten = lambdasRewritten;
-            this.fingerprint = fingerprint;
-        }
-
-        static Silicium find(Map<String, List<Object>> transformers) {
-            for (List<Object> list : transformers.values()) {
-                for (Object t : list) {
-                    if (t.getClass().getName().equals(TRANSFORMER)) {
-                        try {
-                            MethodHandles.Lookup l = Internals.lookup();
-                            @SuppressWarnings("unchecked")
-                            Map<String, Integer> classes = (Map<String, Integer>) l.findGetter(t.getClass(), "classes", Map.class).invoke(t);
-                            Class<?> state = Class.forName("dev.denismasterherobrine.silicium.coremod.CoremodState", false, t.getClass().getClassLoader());
-                            MethodHandle transformed = l.findStatic(state, "transformed", MethodType.methodType(void.class, String.class));
-                            MethodHandle lambdas = l.findStatic(state, "lambdasRewritten", MethodType.methodType(void.class, int.class));
-                            long fp = ClassBytes.mix(Fingerprints.codeSource(t.getClass()), Fingerprints.configFiles("silicium"));
-                            return new Silicium(t.getClass(), classes, transformed, lambdas, fp);
-                        } catch (Throwable e) {
-                            LOG.info("Silicium's coremod is not the expected shape ({}); classes it changes are not kept", e.toString());
-                            return null;
-                        }
-                    }
-                }
-            }
-            return null;
-        }
-
-        boolean is(Object transformer) {
-            return transformer.getClass() == transformerClass;
-        }
-
-        int flags(String internal) {
-            Integer f = classes.get(internal);
-            return f == null ? 0 : f;
-        }
-
-        // These lambdas are hot in shape merging; the JIT cannot inline Silicium's version.
-        static final String HOT_LAMBDA_CLASS = "net/minecraft/world/phys/shapes/BooleanOp";
-
-        static byte[] restoreHotLambdas(byte[] out) {
-            ClassReader reader = new ClassReader(out);
-            org.objectweb.asm.ClassWriter writer = new org.objectweb.asm.ClassWriter(reader, 0);
-            int[] changed = new int[1];
-            reader.accept(new ClassVisitor(Opcodes.ASM9, writer) {
-                @Override
-                public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
-                    return new MethodVisitor(Opcodes.ASM9, super.visitMethod(access, name, descriptor, signature, exceptions)) {
-                        @Override
-                        public void visitInvokeDynamicInsn(String iName, String iDesc, Handle bsm, Object... bsmArgs) {
-                            if (bsm.getOwner().equals("dev/denismasterherobrine/silicium/lambda/LazyLambdas") && bsm.getName().equals("metafactory")
-                                    && bsm.getDesc().equals(JDK_METAFACTORY.getDesc())) {
-                                bsm = JDK_METAFACTORY;
-                                changed[0]++;
-                            }
-                            super.visitInvokeDynamicInsn(iName, iDesc, bsm, bsmArgs);
-                        }
-                    };
-                }
-            }, 0);
-            return changed[0] == 0 ? out : writer.toByteArray();
-        }
-
-        private static final Handle JDK_METAFACTORY = new Handle(Opcodes.H_INVOKESTATIC, "java/lang/invoke/LambdaMetafactory", "metafactory",
-                "(Ljava/lang/invoke/MethodHandles$Lookup;Ljava/lang/String;Ljava/lang/invoke/MethodType;Ljava/lang/invoke/MethodType;"
-                        + "Ljava/lang/invoke/MethodHandle;Ljava/lang/invoke/MethodType;)Ljava/lang/invoke/CallSite;", false);
-
-        byte[] replayData(byte[] out) {
-            int[] counts = new int[2];
-            new ClassReader(out).accept(new ClassVisitor(Opcodes.ASM9) {
-                @Override
-                public MethodVisitor visitMethod(int access, String name, String descriptor, String signature, String[] exceptions) {
-                    return new MethodVisitor(Opcodes.ASM9) {
-                        @Override
-                        public void visitMethodInsn(int opcode, String owner, String mName, String mDesc, boolean isInterface) {
-                            if (opcode == Opcodes.INVOKESTATIC && (owner.equals("dev/denismasterherobrine/silicium/texture/ImageEviction") && mName.equals("pixels")
-                                    || owner.equals("dev/denismasterherobrine/silicium/vertex/QuadVertices") && mName.equals("vertices"))) {
-                                counts[0]++;
-                            }
-                        }
-
-                        @Override
-                        public void visitInvokeDynamicInsn(String iName, String iDesc, Handle bsm, Object... bsmArgs) {
-                            if (bsm.getOwner().equals("dev/denismasterherobrine/silicium/lambda/LazyLambdas")) {
-                                counts[1]++;
-                            }
-                        }
-                    };
-                }
-            }, ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
-            return new byte[] {(byte) (counts[0] > 0 ? 1 : 0), (byte) (counts[1] >>> 24), (byte) (counts[1] >>> 16), (byte) (counts[1] >>> 8), (byte) counts[1]};
-        }
-
-        void replay(String internal, byte[] data) throws Throwable {
-            if (data == null || data.length < 5) {
-                return;
-            }
-            if (data[0] != 0) {
-                transformed.invoke(internal);
-            }
-            int lambdas = ((data[1] & 0xFF) << 24) | ((data[2] & 0xFF) << 16) | ((data[3] & 0xFF) << 8) | (data[4] & 0xFF);
-            if (lambdas > 0) {
-                lambdasRewritten.invoke(lambdas);
-            }
-        }
-    }
-
-    static final class Fingerprints {
-        private static final Map<Object, Long> CACHE = new ConcurrentHashMap<>();
-
-        private Fingerprints() {}
-
-        private static final Map<String, Long> PACKAGE_MODULES = new java.util.concurrent.ConcurrentHashMap<>();
-
-        static long packageModule(String internalPackage) {
-            return PACKAGE_MODULES.computeIfAbsent(internalPackage, pkg -> {
-                String dotted = pkg.replace('/', '.');
-                try {
-                    var manager = cpw.mods.modlauncher.Launcher.INSTANCE.findLayerManager().orElse(null);
-                    if (manager == null) {
-                        return 0L;
-                    }
-                    for (var which : cpw.mods.modlauncher.api.IModuleLayerManager.Layer.values()) {
-                        var layer = manager.getLayer(which).orElse(null);
-                        if (layer == null) {
-                            continue;
-                        }
-                        for (Module m : layer.modules()) {
-                            if (m.getPackages().contains(dotted)) {
-                                return module(m, dotted);
-                            }
-                        }
-                    }
-                } catch (Throwable ignored) {
-                    // unknown
-                }
-                return 0L;
-            });
-        }
-
-        private static long module(Module module, String fallbackName) throws Exception {
-            var layer = module.getLayer();
-            if (layer != null && module.getName() != null) {
-                var resolved = layer.configuration().findModule(module.getName());
-                if (resolved.isPresent() && resolved.get().reference().location().isPresent()) {
-                    var uri = resolved.get().reference().location().get();
-                    String nested = nestedJar(uri);
-                    if (nested != null) {
-                        String version = module.getDescriptor().rawVersion().orElse(null);
-                        return ClassBytes.mixStrong(5, module.getName() + "@"
-                                + (version != null ? version : nested.substring(nested.lastIndexOf('/') + 1)));
-                    }
-                    Path p = "file".equals(uri.getScheme()) ? Path.of(uri) : jarOnDisk(uri);
-                    if (p == null) {
-                        return 0L;
-                    }
-                    long h = ClassBytes.mixStrong(3, dev.denismasterherobrine.argentum.launch.scan.ScanCache.stablePath(p));
-                    if (Files.isRegularFile(p)) {
-                        h = ClassBytes.mix(ClassBytes.mix(h, Files.size(p)), dev.denismasterherobrine.argentum.launch.scan.JarStamp.of(p,
-                                Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class)));
-                    }
-                    return h;
-                }
-            }
-            return 0L;
-        }
-
-        static long codeSource(Class<?> c) {
-            return CACHE.computeIfAbsent(c, k -> {
-                try {
-                    Path p = null;
-                    var module = c.getModule();
-                    var layer = module.getLayer();
-                    if (layer != null && module.getName() != null) {
-                        var resolved = layer.configuration().findModule(module.getName());
-                        if (resolved.isPresent() && resolved.get().reference().location().isPresent()) {
-                            var uri = resolved.get().reference().location().get();
-                            String nested = nestedJar(uri);
-                            if (nested != null) {
-                                // Nested jar: which copy FML picks varies between launches, so not keyed by location.
-                                String version = module.getDescriptor().rawVersion().orElse(null);
-                                return ClassBytes.mixStrong(5, module.getName() + "@"
-                                        + (version != null ? version : nested.substring(nested.lastIndexOf('/') + 1)));
-                            }
-                            if ("file".equals(uri.getScheme())) {
-                                p = Path.of(uri);
-                            } else {
-                                p = jarOnDisk(uri);
-                                if (p == null) {
-                                    return ClassBytes.mixStrong(1, uri.toString());
-                                }
-                            }
-                        }
-                    }
-                    if (p == null && c.getProtectionDomain().getCodeSource() != null && c.getProtectionDomain().getCodeSource().getLocation() != null) {
-                        p = Path.of(c.getProtectionDomain().getCodeSource().getLocation().toURI());
-                    }
-                    if (p == null) {
-                        return ClassBytes.mixStrong(2, c.getName());
-                    }
-                    long h = ClassBytes.mixStrong(3, dev.denismasterherobrine.argentum.launch.scan.ScanCache.stablePath(p));
-                    if (Files.isRegularFile(p)) {
-                        h = ClassBytes.mix(ClassBytes.mix(h, Files.size(p)), dev.denismasterherobrine.argentum.launch.scan.JarStamp.of(p,
-                                Files.readAttributes(p, java.nio.file.attribute.BasicFileAttributes.class)));
-                    }
-                    return h;
-                } catch (Throwable t) {
-                    return ClassBytes.mixStrong(4, c.getName());
-                }
-            });
-        }
-
-        private static String nestedJar(java.net.URI uri) {
-            if (!"union".equals(uri.getScheme()) || uri.getPath() == null) {
-                return null;
-            }
-            String key = uri.getPath();
-            int bang = key.indexOf('!');
-            if (bang >= 0) {
-                key = key.substring(0, bang);
-            }
-            key = key.replaceAll("#\\d+", "");
-            int inner = key.toLowerCase(java.util.Locale.ROOT).lastIndexOf(".jar/");
-            return inner < 0 ? null : key.substring(inner + 5);
-        }
-
-        private static Path jarOnDisk(java.net.URI uri) {
-            if (!"union".equals(uri.getScheme())) {
-                return null;
-            }
-            String path = uri.getPath();
-            if (path == null) {
-                return null;
-            }
-            int hash = path.indexOf('#');
-            if (hash >= 0) {
-                path = path.substring(0, hash);
-            }
-            int bang = path.indexOf('!');
-            if (bang >= 0) {
-                path = path.substring(0, bang);
-            }
-            if (path.length() > 2 && path.charAt(0) == '/' && path.charAt(2) == ':') {
-                path = path.substring(1);
-            }
-            try {
-                Path p = Path.of(path);
-                return Files.exists(p) ? p : null;
-            } catch (RuntimeException e) {
-                return null;
-            }
-        }
-
-        static long configFiles(String prefix) {
-            long h = ClassBytes.mixStrong(5, prefix);
-            try {
-                Path dir = FMLPaths.CONFIGDIR.get();
-                if (dir == null || !Files.isDirectory(dir)) {
-                    return h;
-                }
-                List<Path> files = new ArrayList<>();
-                try (var ds = Files.newDirectoryStream(dir, prefix + "*")) {
-                    for (Path p : ds) {
-                        if (Files.isRegularFile(p)) {
-                            files.add(p);
-                        }
-                    }
-                }
-                files.sort(null);
-                for (Path p : files) {
-                    h = ClassBytes.mix(ClassBytes.mixStrong(h, p.getFileName().toString()), ClassBytes.hash(Files.readAllBytes(p)));
-                }
-            } catch (Throwable ignored) {
-                // the jar identity still covers the code
-            }
-            return h;
-        }
     }
 }

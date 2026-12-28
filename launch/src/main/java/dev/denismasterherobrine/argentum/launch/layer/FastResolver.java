@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.argentum.launch.layer;
 
 import dev.denismasterherobrine.argentum.launch.Internals;
+import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -20,8 +21,14 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
+import java.util.TreeMap;
+import java.util.TreeSet;
+import java.util.stream.Collectors;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
-final class FastResolver {
+public final class FastResolver {
+    private static final Logger LOG = LoggerFactory.getLogger("argentum/layer");
     private static volatile Internal internal;
 
     private record Internal(MethodHandle newConfiguration, MethodHandle newResolvedModule, MethodHandle targetPlatform,
@@ -70,6 +77,11 @@ final class FastResolver {
     }
 
     static Configuration resolve(ModuleFinder finder, List<Configuration> parents, Collection<String> roots) throws Throwable {
+        return resolve(finder, parents, roots, null);
+    }
+
+    // into: a configuration of the JDK to give the result to, or null for a new one. It is left alone when the result is null.
+    public static Configuration resolve(ModuleFinder finder, List<Configuration> parents, Collection<String> roots, Configuration into) throws Throwable {
         Internal in = internal();
         Set<ModuleReference> all = finder.findAll();
         if (all.size() != roots.size()) {
@@ -99,7 +111,7 @@ final class FastResolver {
                 parentModules.add(m);
             }
         }
-        Configuration cf = (Configuration) in.newConfiguration().invoke();
+        Configuration cf = into != null ? into : (Configuration) in.newConfiguration().invoke();
         Map<String, ResolvedModule> nameToResolved = new HashMap<>(nameToReference.size() * 2);
         List<ResolvedModule> automatic = new ArrayList<>();
         List<ResolvedModule> explicit = new ArrayList<>();
@@ -223,6 +235,40 @@ final class FastResolver {
         in.nameToModule().set(cf, Map.ofEntries(nameEntries));
         in.targetPlatformField().set(cf, targetPlatform);
         return cf;
+    }
+
+    public static void verify(Configuration fast, Configuration jdk) {
+        Map<String, Set<String>> a = readsByName(fast);
+        Map<String, Set<String>> b = readsByName(jdk);
+        if (a.equals(b)) {
+            LOG.info("VERIFY: fast module resolution matches the JDK resolver ({} modules)", a.size());
+            return;
+        }
+        StartupTimeline.VERIFY_MISMATCHES.incrementAndGet();
+        for (String name : new TreeSet<>(b.keySet())) {
+            if (!b.get(name).equals(a.get(name))) {
+                Set<String> missing = new TreeSet<>(b.get(name));
+                if (a.get(name) != null) missing.removeAll(a.get(name));
+                Set<String> extra = a.get(name) == null ? Set.of() : new TreeSet<>(a.get(name));
+                extra.removeAll(b.get(name));
+                LOG.error("VERIFY MISMATCH: module {} reads differ (missing {}, extra {})", name, missing, extra);
+            }
+        }
+        if (!a.keySet().equals(b.keySet())) {
+            LOG.error("VERIFY MISMATCH: module sets differ: fast {} / jdk {}", a.keySet(), b.keySet());
+        }
+    }
+
+    private static Map<String, Set<String>> readsByName(Configuration cf) {
+        Map<String, Set<String>> out = new TreeMap<>();
+        for (ResolvedModule m : cf.modules()) {
+            out.put(m.name(), m.reads().stream().map(r -> r.name() + "@" + System.identityHashCode(r.configuration())).collect(Collectors.toCollection(TreeSet::new)));
+        }
+        int fastId = cf.modules().isEmpty() ? 0 : System.identityHashCode(cf);
+        Map<String, Set<String>> normalized = new TreeMap<>();
+        out.forEach((k, v) -> normalized.put(k, v.stream().map(s -> s.endsWith("@" + fastId) ? s.substring(0, s.lastIndexOf('@')) + "@self" : s)
+                .collect(Collectors.toCollection(TreeSet::new))));
+        return normalized;
     }
 
     private static void collectConfigurations(Configuration c, Set<Configuration> seen, List<Configuration> out) {
@@ -402,7 +448,7 @@ final class FastResolver {
         return in;
     }
 
-    static void probe() throws ReflectiveOperationException {
+    public static void probe() throws ReflectiveOperationException {
         internal();
     }
 }

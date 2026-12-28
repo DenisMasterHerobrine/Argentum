@@ -13,7 +13,8 @@ import org.objectweb.asm.tree.MethodNode;
 
 final class MixinNames {
     private static final Pattern HANDLER = Pattern.compile("^(handler|redirect|modify|localvar|constant|wrapOperation|wrapWithCondition|modifyExpressionValue|modifyReturnValue|modifyReceiver|wrapMethod|args)\\$[a-z]{3}\\d{3}\\$");
-    private static final Pattern UNIQUE = Pattern.compile("^(md|fd)[0-9a-f]{6}\\$");
+    // Ends in a number that goes on counting when a class is made a second time.
+    private static final Pattern UNIQUE = Pattern.compile("^(md|fd)[0-9a-f]{6}\\$(.*?)(\\$[0-9a-f]+)?$");
     private static final Pattern GENERIC = Pattern.compile("\\$[a-z]{3}\\d{3}\\$");
     private static final Pattern PRESERVED = Pattern.compile("_\\$(md|fd)\\$[0-9a-f]{6}\\$");
 
@@ -46,7 +47,7 @@ final class MixinNames {
 
     private static String norm(String name) {
         String n = HANDLER.matcher(name).replaceFirst("$1\\$ID\\$");
-        n = UNIQUE.matcher(n).replaceFirst("$1ID\\$");
+        n = UNIQUE.matcher(n).replaceFirst("$1ID\\$$2");
         n = PRESERVED.matcher(n).replaceAll("_\\$$1\\$ID\\$");
         return GENERIC.matcher(n).replaceAll("\\$ID\\$");
     }

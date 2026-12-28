@@ -7,6 +7,9 @@ public final class LaunchBridge {
     private static final Logger LOGGER = LogUtils.getLogger();
     private static final boolean PRESENT = probe();
 
+    // For timing runs: quit as soon as the title screen or the server is up.
+    public static final boolean EXIT_WHEN_LOADED = Boolean.getBoolean("argentum.exitWhenLoaded");
+
     private LaunchBridge() {}
 
     private static boolean probe() {

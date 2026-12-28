@@ -61,20 +61,12 @@ public final class ScanCache {
             if (!attrs.isRegularFile()) {
                 return null;
             }
-            return new Key(stablePath(jar), attrs.size(), JarStamp.of(jar, attrs));
+            return new Key(JarStamp.stablePath(jar), attrs.size(), JarStamp.of(jar, attrs));
         } catch (IOException e) {
             return null;
         }
     }
 
-    private static final java.util.regex.Pattern OF_THIS_LAUNCH = java.util.regex.Pattern.compile("^\\d+_\\d{10,}_(?=.)");
-
-    public static String stablePath(Path jar) {
-        Path path = jar.toAbsolutePath().normalize();
-        Path name = path.getFileName();
-        String stable = name == null ? null : OF_THIS_LAUNCH.matcher(name.toString()).replaceFirst("*_");
-        return stable == null || stable.equals(name.toString()) ? path.toString() : path.getParent() + java.io.File.separator + stable;
-    }
 
     public static Key nestedKey(Key outer, String entry) {
         return outer == null || entry == null ? null : new Key(outer.path() + "!" + entry, outer.size(), outer.mtime());
@@ -298,45 +290,88 @@ public final class ScanCache {
     }
 
     private static void writeValue(Out out, StringPool pool, Object value) {
-        switch (value) {
-            case null -> out.write(T_NULL);
-            case String s -> { out.write(T_STRING); out.varint(pool.index(s)); }
-            case Boolean b -> { out.write(T_BOOLEAN); out.write(b ? 1 : 0); }
-            case Byte b -> { out.write(T_BYTE); out.write(b); }
-            case Short s -> { out.write(T_SHORT); out.fixed(s, 2); }
-            case Character c -> { out.write(T_CHAR); out.fixed(c, 2); }
-            case Integer i -> { out.write(T_INT); out.fixed(i, 4); }
-            case Long l -> { out.write(T_LONG); out.fixed(l, 8); }
-            case Float f -> { out.write(T_FLOAT); out.fixed(Float.floatToRawIntBits(f), 4); }
-            case Double d -> { out.write(T_DOUBLE); out.fixed(Double.doubleToRawLongBits(d), 8); }
-            case Type t -> { out.write(T_TYPE); out.varint(pool.index(t.getDescriptor())); }
-            case ModAnnotation.EnumHolder e -> {
-                out.write(T_ENUM);
-                out.varint(e.desc() == null ? 0 : pool.index(e.desc()) + 1);
-                out.varint(e.value() == null ? 0 : pool.index(e.value()) + 1);
+        // No pattern switch: this is compiled for Java 17.
+        if (value == null) {
+            out.write(T_NULL);
+        } else if (value instanceof String s) {
+            out.write(T_STRING);
+            out.varint(pool.index(s));
+        } else if (value instanceof Boolean b) {
+            out.write(T_BOOLEAN);
+            out.write(b ? 1 : 0);
+        } else if (value instanceof Byte b) {
+            out.write(T_BYTE);
+            out.write(b);
+        } else if (value instanceof Short s) {
+            out.write(T_SHORT);
+            out.fixed(s, 2);
+        } else if (value instanceof Character c) {
+            out.write(T_CHAR);
+            out.fixed(c, 2);
+        } else if (value instanceof Integer i) {
+            out.write(T_INT);
+            out.fixed(i, 4);
+        } else if (value instanceof Long l) {
+            out.write(T_LONG);
+            out.fixed(l, 8);
+        } else if (value instanceof Float f) {
+            out.write(T_FLOAT);
+            out.fixed(Float.floatToRawIntBits(f), 4);
+        } else if (value instanceof Double d) {
+            out.write(T_DOUBLE);
+            out.fixed(Double.doubleToRawLongBits(d), 8);
+        } else if (value instanceof Type t) {
+            out.write(T_TYPE);
+            out.varint(pool.index(t.getDescriptor()));
+        } else if (value instanceof ModAnnotation.EnumHolder e) {
+            out.write(T_ENUM);
+            out.varint(e.desc() == null ? 0 : pool.index(e.desc()) + 1);
+            out.varint(e.value() == null ? 0 : pool.index(e.value()) + 1);
+        } else if (value instanceof List<?> list) {
+            out.write(T_LIST);
+            out.varint(list.size());
+            for (Object o : list) writeValue(out, pool, o);
+        } else if (value instanceof Map<?, ?> map) {
+            out.write(T_MAP);
+            out.varint(map.size());
+            for (Map.Entry<?, ?> e : map.entrySet()) {
+                out.varint(pool.index(String.valueOf(e.getKey())));
+                writeValue(out, pool, e.getValue());
             }
-            case List<?> list -> {
-                out.write(T_LIST);
-                out.varint(list.size());
-                for (Object o : list) writeValue(out, pool, o);
-            }
-            case Map<?, ?> map -> {
-                out.write(T_MAP);
-                out.varint(map.size());
-                for (Map.Entry<?, ?> e : map.entrySet()) {
-                    out.varint(pool.index(String.valueOf(e.getKey())));
-                    writeValue(out, pool, e.getValue());
-                }
-            }
-            case byte[] a -> { out.write(T_BYTES); out.varint(a.length); out.write(a, 0, a.length); }
-            case boolean[] a -> { out.write(T_BOOLEANS); out.varint(a.length); for (boolean v : a) out.write(v ? 1 : 0); }
-            case short[] a -> { out.write(T_SHORTS); out.varint(a.length); for (short v : a) out.fixed(v, 2); }
-            case char[] a -> { out.write(T_CHARS); out.varint(a.length); for (char v : a) out.fixed(v, 2); }
-            case int[] a -> { out.write(T_INTS); out.varint(a.length); for (int v : a) out.fixed(v, 4); }
-            case long[] a -> { out.write(T_LONGS); out.varint(a.length); for (long v : a) out.fixed(v, 8); }
-            case float[] a -> { out.write(T_FLOATS); out.varint(a.length); for (float v : a) out.fixed(Float.floatToRawIntBits(v), 4); }
-            case double[] a -> { out.write(T_DOUBLES); out.varint(a.length); for (double v : a) out.fixed(Double.doubleToRawLongBits(v), 8); }
-            default -> throw new UnsupportedValueException("unsupported annotation value type " + value.getClass().getName());
+        } else if (value instanceof byte[] a) {
+            out.write(T_BYTES);
+            out.varint(a.length);
+            out.write(a, 0, a.length);
+        } else if (value instanceof boolean[] a) {
+            out.write(T_BOOLEANS);
+            out.varint(a.length);
+            for (boolean v : a) out.write(v ? 1 : 0);
+        } else if (value instanceof short[] a) {
+            out.write(T_SHORTS);
+            out.varint(a.length);
+            for (short v : a) out.fixed(v, 2);
+        } else if (value instanceof char[] a) {
+            out.write(T_CHARS);
+            out.varint(a.length);
+            for (char v : a) out.fixed(v, 2);
+        } else if (value instanceof int[] a) {
+            out.write(T_INTS);
+            out.varint(a.length);
+            for (int v : a) out.fixed(v, 4);
+        } else if (value instanceof long[] a) {
+            out.write(T_LONGS);
+            out.varint(a.length);
+            for (long v : a) out.fixed(v, 8);
+        } else if (value instanceof float[] a) {
+            out.write(T_FLOATS);
+            out.varint(a.length);
+            for (float v : a) out.fixed(Float.floatToRawIntBits(v), 4);
+        } else if (value instanceof double[] a) {
+            out.write(T_DOUBLES);
+            out.varint(a.length);
+            for (double v : a) out.fixed(Double.doubleToRawLongBits(v), 8);
+        } else {
+            throw new UnsupportedValueException("unsupported annotation value type " + value.getClass().getName());
         }
     }
 

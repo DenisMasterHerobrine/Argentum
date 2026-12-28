@@ -1,12 +1,12 @@
 package dev.denismasterherobrine.argentum.launch.diag;
 
 import dev.denismasterherobrine.argentum.launch.Internals;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.lang.invoke.MethodType;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Duration;
 import jdk.jfr.Recording;
-import net.neoforged.fml.loading.FMLPaths;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +19,7 @@ public final class StartupProfile {
 
     public static void startIfRequested() {
         try {
-            Path gameDir = FMLPaths.GAMEDIR.get();
+            Path gameDir = LoaderBackend.get().gameDir();
             Path request = gameDir == null ? null : gameDir.resolve(".argentum").resolve(REQUEST);
             if (request == null || !Files.isRegularFile(request)) {
                 return;

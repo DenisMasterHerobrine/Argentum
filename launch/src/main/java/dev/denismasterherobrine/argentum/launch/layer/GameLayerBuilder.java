@@ -19,17 +19,11 @@ import java.lang.invoke.MethodType;
 import java.lang.module.Configuration;
 import java.lang.module.ModuleFinder;
 import java.lang.module.ResolutionException;
-import java.lang.module.ResolvedModule;
 import java.util.ArrayList;
-import java.util.Arrays;
 import java.util.EnumMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.TreeMap;
-import java.util.TreeSet;
 import java.util.function.Function;
-import java.util.stream.Collectors;
 import org.objectweb.asm.ClassWriter;
 import org.objectweb.asm.Label;
 import org.objectweb.asm.MethodVisitor;
@@ -132,7 +126,7 @@ public final class GameLayerBuilder {
             } else {
                 StartupTimeline.mark(String.format("layer.game.resolve (fast, %d modules, %.0f ms)", targets.size(), (System.nanoTime() - start) / 1e6));
                 if (LaunchConfig.get().verify) {
-                    verify(cf, Configuration.resolveAndBind(finder, parentConfigs, ModuleFinder.of(), targets));
+                    FastResolver.verify(cf, Configuration.resolveAndBind(finder, parentConfigs, ModuleFinder.of(), targets));
                 }
             }
         } catch (ResolutionException e) {
@@ -162,40 +156,6 @@ public final class GameLayerBuilder {
         } catch (Throwable t) {
             throw new IllegalStateException("Could not define the GAME module layer", t);
         }
-    }
-
-    private static void verify(Configuration fast, Configuration jdk) {
-        Map<String, Set<String>> a = readsByName(fast);
-        Map<String, Set<String>> b = readsByName(jdk);
-        if (a.equals(b)) {
-            LOG.info("VERIFY: fast module resolution matches the JDK resolver ({} modules)", a.size());
-            return;
-        }
-        StartupTimeline.VERIFY_MISMATCHES.incrementAndGet();
-        for (String name : new TreeSet<>(b.keySet())) {
-            if (!b.get(name).equals(a.get(name))) {
-                Set<String> missing = new TreeSet<>(b.get(name));
-                if (a.get(name) != null) missing.removeAll(a.get(name));
-                Set<String> extra = a.get(name) == null ? Set.of() : new TreeSet<>(a.get(name));
-                extra.removeAll(b.get(name));
-                LOG.error("VERIFY MISMATCH: module {} reads differ (missing {}, extra {})", name, missing, extra);
-            }
-        }
-        if (!a.keySet().equals(b.keySet())) {
-            LOG.error("VERIFY MISMATCH: module sets differ: fast {} / jdk {}", a.keySet(), b.keySet());
-        }
-    }
-
-    private static Map<String, Set<String>> readsByName(Configuration cf) {
-        Map<String, Set<String>> out = new TreeMap<>();
-        for (ResolvedModule m : cf.modules()) {
-            out.put(m.name(), m.reads().stream().map(r -> r.name() + "@" + System.identityHashCode(r.configuration())).collect(Collectors.toCollection(TreeSet::new)));
-        }
-        int fastId = cf.modules().isEmpty() ? 0 : System.identityHashCode(cf);
-        Map<String, Set<String>> normalized = new TreeMap<>();
-        out.forEach((k, v) -> normalized.put(k, v.stream().map(s -> s.endsWith("@" + fastId) ? s.substring(0, s.lastIndexOf('@')) + "@self" : s)
-                .collect(Collectors.toCollection(TreeSet::new))));
-        return normalized;
     }
 
     private static byte[] generateSubclass() {

@@ -6,32 +6,108 @@ version = mod_version
 group = mod_group_id
 
 java {
-    toolchain.languageVersion = JavaLanguageVersion.of(21)
+    toolchain.languageVersion = JavaLanguageVersion.of(25)
+}
+
+// Everything in main also runs on Minecraft 1.20.1, whose Java is 17. The newest compiler reads the classes of every loader.
+tasks.named('compileJava', JavaCompile) {
+    options.release = 17
 }
 
 repositories {
     mavenCentral()
     maven { url = 'https://maven.neoforged.net/releases' }
     maven { url = 'https://maven.fabricmc.net/' }
+    maven { url = 'https://maven.minecraftforge.net/' }
     maven { url = 'https://libraries.minecraft.net/' }
 }
 
+// main: shared code and the part for NeoForge's FML on ModLauncher (Minecraft 1.21.1 and 1.21.4).
+// modern: the part for NeoForge's FML with its own class loading (Minecraft 1.21.11 and later).
+// fabric: the part for Fabric Loader (every Minecraft version). forge: the part for Forge (Minecraft 1.20.1).
+def releases = [modern: 21, fabric: 17, forge: 17]
+sourceSets {
+    releases.each { part, release ->
+        "${part}" {
+            compileClasspath += sourceSets.main.output
+        }
+    }
+}
+releases.each { part, release ->
+    tasks.named("compile${part.capitalize()}Java", JavaCompile) {
+        options.release = release
+    }
+}
+
+// The loaders' own libraries are made for newer versions of Java than the code compiled against them.
+configurations.matching { it.name.toLowerCase().endsWith('compileclasspath') }.configureEach {
+    attributes.attribute(TargetJvmVersion.TARGET_JVM_VERSION_ATTRIBUTE, 25)
+}
+
+def libraries = [
+        "net.fabricmc:sponge-mixin:${mixin_version}",
+        "org.ow2.asm:asm:${asm_version}",
+        "org.ow2.asm:asm-tree:${asm_version}",
+        "org.apache.logging.log4j:log4j-api:${log4j_version}",
+        "org.apache.logging.log4j:log4j-core:${log4j_version}",
+        "org.slf4j:slf4j-api:${slf4j_version}",
+        "com.electronwill.night-config:toml:${nightconfig_version}",
+        "org.jetbrains:annotations:${jetbrains_annotations_version}"
+]
+
+// The same version since FML 6.
+def modernLibraries = [
+        "net.neoforged:accesstransformers:${accesstransformers_version}",
+        "net.neoforged.accesstransformers:at-parser:${accesstransformers_version}"
+]
+
 dependencies {
+    libraries.each {
+        compileOnly it
+        modernCompileOnly it
+        fabricCompileOnly it
+        forgeCompileOnly it
+    }
+    fabricCompileOnly "net.fabricmc:fabric-loader:${fabric_loader_version}"
+    forgeCompileOnly "cpw.mods:modlauncher:${forge_modlauncher_version}"
+    forgeCompileOnly "cpw.mods:securejarhandler:${forge_securejarhandler_version}"
+    ['fmlloader', 'fmlcore', 'javafmllanguage'].each { forgeCompileOnly("net.minecraftforge:${it}:${forge_version}") { transitive = false } }
+    forgeCompileOnly "net.minecraftforge:forgespi:${forge_spi_version}"
+    forgeCompileOnly "org.apache.maven:maven-artifact:3.8.5"
+    forgeCompileOnly "net.minecraftforge:accesstransformers:${forge_accesstransformers_version}"
     compileOnly "cpw.mods:modlauncher:${modlauncher_version}"
     compileOnly "cpw.mods:securejarhandler:${securejarhandler_version}"
     compileOnly "net.neoforged.fancymodloader:loader:${fml_version}"
-    compileOnly "net.fabricmc:sponge-mixin:${mixin_version}"
-    compileOnly "org.ow2.asm:asm:${asm_version}"
-    compileOnly "org.ow2.asm:asm-tree:${asm_version}"
-    compileOnly "org.apache.logging.log4j:log4j-api:${log4j_version}"
-    compileOnly "org.apache.logging.log4j:log4j-core:${log4j_version}"
-    compileOnly "org.slf4j:slf4j-api:${slf4j_version}"
-    compileOnly "com.electronwill.night-config:toml:${nightconfig_version}"
-    compileOnly "org.jetbrains:annotations:${jetbrains_annotations_version}"
+    modernCompileOnly "cpw.mods:securejarhandler:${securejarhandler_version}"
+    modernCompileOnly "net.neoforged.fancymodloader:loader:${modern_fml_version}"
+    modernLibraries.each { modernCompileOnly it }
+}
+
+// The same sources against every other version of FML the jar has to run on; the classes are thrown away.
+def checked = [[set: 'main', versions: main_fml_checked], [set: 'modern', versions: modern_fml_checked]]
+checked.each { part ->
+    part.versions.split(',').each { fml ->
+        def suffix = "Fml${fml.replace('.', '_')}"
+        def classpath = configurations.detachedConfiguration(
+                (libraries + ["net.neoforged.fancymodloader:loader:${fml}", "cpw.mods:securejarhandler:${securejarhandler_version}"]
+                        + (part.set == 'main' ? ["cpw.mods:modlauncher:${modlauncher_version}"] : modernLibraries))
+                        .collect { dependencies.create(it) } as Dependency[])
+        def check = tasks.register("compileAgainst${suffix}", JavaCompile) {
+            it.group = "verification"
+            source = sourceSets.named(part.set).get().java
+            it.classpath = part.set == 'main' ? files(classpath) : files(classpath, sourceSets.main.output)
+            destinationDirectory = layout.buildDirectory.dir("checked/${suffix}")
+            // Later versions of FML are Java 25 classes, which an older compiler cannot read.
+            javaCompiler = javaToolchains.compilerFor { languageVersion = JavaLanguageVersion.of(25) }
+            options.release = part.set == 'main' ? 17 : 21
+        }
+        tasks.named('check') { dependsOn check }
+    }
 }
 
 tasks.named('jar', Jar) {
     archiveBaseName = "${mod_id}-launch"
+    releases.keySet().each { from sourceSets.named(it).get().output }
     manifest {
         attributes(
                 'Automatic-Module-Name': 'dev.denismasterherobrine.argentum.launch',

@@ -5,6 +5,7 @@ import cpw.mods.modlauncher.Launcher;
 import cpw.mods.modlauncher.serviceapi.ILaunchPluginService;
 import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
+import dev.denismasterherobrine.argentum.launch.patch.MixinTransformerPatch;
 import java.lang.invoke.MethodType;
 import java.util.List;
 import java.util.Map;
@@ -97,6 +98,7 @@ public final class PluginSwap {
                 return;
             }
             MixinTargetIndex index = new MixinTargetIndex();
+            MixinTransformerPatch.claims(index::ownClaims);
             GatedTransformationHandler handler = new GatedTransformationHandler(index, config.verify, config.feature("class_cache") && config.feature("class_cache_mixin"));
             GatedClassTracker tracker = new GatedClassTracker(index, config.verify);
             // Mixin already handed its state to the original handler: carry it over.

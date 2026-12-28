@@ -22,5 +22,6 @@ run
 
 # Production-like dev run directory
 run-prod
+run-prod-server
 /docs/
 /scripts/

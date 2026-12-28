@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.argentum.launch.discovery;
 
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
+import dev.denismasterherobrine.argentum.launch.Threads;
 import dev.denismasterherobrine.argentum.launch.gate.MixinContainers;
 import dev.denismasterherobrine.argentum.launch.scan.PreparedToml;
 import java.io.IOException;
@@ -16,10 +17,6 @@ import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.Executor;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicInteger;
 import net.neoforged.fml.loading.FMLPaths;
 import net.neoforged.fml.loading.ModDirTransformerDiscoverer;
 import org.slf4j.Logger;
@@ -33,7 +30,6 @@ public final class EarlyJars {
 
     private static final Map<Path, CompletableFuture<LockFreeJarContents.Opened>> OPENED = new ConcurrentHashMap<>();
     private static final Set<Path> PLAIN_NEOFORGE_MODS = ConcurrentHashMap.newKeySet();
-    private static volatile ExecutorService pool;
 
     private EarlyJars() {}
 
@@ -43,33 +39,6 @@ public final class EarlyJars {
                     .sorted(Comparator.comparing(p -> p.getFileName().toString().toLowerCase(Locale.ROOT)))
                     .toList();
         }
-    }
-
-    public static Executor pool() {
-        ExecutorService p = pool;
-        if (p == null) {
-            synchronized (EarlyJars.class) {
-                p = pool;
-                if (p == null) {
-                    int threads = threads();
-                    AtomicInteger counter = new AtomicInteger();
-                    var executor = new java.util.concurrent.ThreadPoolExecutor(threads, threads, 5, java.util.concurrent.TimeUnit.SECONDS,
-                            new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
-                                Thread t = new Thread(r, "argentum-jar-open-" + counter.incrementAndGet());
-                                t.setDaemon(true);
-                                return t;
-                            });
-                    executor.allowCoreThreadTimeOut(true);
-                    p = executor;
-                    pool = p;
-                }
-            }
-        }
-        return p;
-    }
-
-    static int threads() {
-        return Math.max(2, dev.denismasterherobrine.argentum.launch.Threads.count("jars", 16));
     }
 
     public static void start() {
@@ -102,7 +71,7 @@ public final class EarlyJars {
             future.complete(null);
             return null;
         }
-        pool().execute(() -> {
+        Threads.pool().execute(() -> {
             LockFreeJarContents.Opened opened = null;
             try {
                 opened = LockFreeJarContents.open(file, key);

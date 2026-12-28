@@ -2,27 +2,24 @@ plugins {
     id 'java-library'
     id 'maven-publish'
     id 'idea'
-    id 'net.neoforged.moddev' version '2.0.148'
+    id 'net.neoforged.moddev'
 }
 
-version = mod_version
-group = mod_group_id
+// NeoForge: the projects <version>. Fabric's are in fabric.gradle, Forge's in forge.gradle; the sources of all are in mod/src.
+def minecraft = stonecutter.current.version
+def shared = rootProject.layout.projectDirectory.dir('mod')
+// Minecraft 1.21.1 keeps its run directories from before there were several versions.
+def runRoot = minecraft == '1.21.1' ? shared : layout.projectDirectory
 
 repositories {
     mavenLocal()
 }
 
-base {
-    archivesName = mod_id
-}
+apply from: shared.file('common.gradle')
 
 configurations {
     argentumLaunchJar { canBeConsumed = false; canBeResolved = true }
-    argentumFullJar { canBeConsumed = false; canBeResolved = true }
-    modArtifact { canBeConsumed = true; canBeResolved = false }
 }
-
-java.toolchain.languageVersion = JavaLanguageVersion.of(21)
 
 // Empty on purpose: used by the production-like run (prodClient).
 sourceSets {
@@ -31,22 +28,21 @@ sourceSets {
 
 neoForge {
     version = project.neo_version
+    // Instead of the copy Stonecutter generates, which ModDevGradle finds by itself once it exists.
+    accessTransformers.files.setFrom(shared.file('src/main/resources/META-INF/accesstransformer.cfg'))
     addModdingDependenciesTo(sourceSets.prodtest)
 
     runs {
         client {
             client()
+            gameDirectory = runRoot.dir('run')
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
         server {
             server()
+            gameDirectory = runRoot.dir('run')
             programArgument '--nogui'
-            systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
-        }
-
-        gameTestServer {
-            type = "gameTestServer"
             systemProperty 'neoforge.enabledGameTestNamespaces', project.mod_id
         }
 
@@ -54,19 +50,24 @@ neoForge {
             client()
             sourceSet = sourceSets.prodtest
             loadedMods = []
-            gameDirectory = file('run-prod')
+            gameDirectory = runRoot.dir('run-prod')
         }
 
-        data {
-            data()
-            programArguments.addAll '--mod', project.mod_id, '--all', '--output', file('src/generated/resources/').getAbsolutePath(), '--existing', file('src/main/resources/').getAbsolutePath()
+        prodServer {
+            server()
+            sourceSet = sourceSets.prodtest
+            loadedMods = []
+            gameDirectory = runRoot.dir('run-prod-server')
+            programArgument '--nogui'
         }
 
         configureEach {
-            project.properties.findAll { k, v -> k.toString().startsWith('argentum.') }.each { k, v -> systemProperty(k.toString(), v.toString()) }
-            jvmArgument('-Xmx' + (project.hasProperty('argentumXmx') ? project.property('argentumXmx') : '8G'))
-            if (project.hasProperty('argentumJfr')) {
-                jvmArgument('-XX:StartFlightRecording=filename=' + project.property('argentumJfr') + ',settings=profile,dumponexit=true')
+            // Not project.properties: a switch added later would go unnoticed when the configuration cache is reused.
+            providers.gradlePropertiesPrefixedBy('argentum.').get().each { k, v -> systemProperty(k, v) }
+            jvmArgument('-Xmx' + providers.gradleProperty('argentumXmx').getOrElse('8G'))
+            var jfr = providers.gradleProperty('argentumJfr')
+            if (jfr.present) {
+                jvmArgument('-XX:StartFlightRecording=filename=' + jfr.get() + ',settings=profile,dumponexit=true')
                 jvmArgument('-XX:FlightRecorderOptions=stackdepth=256')
             }
             systemProperty 'forge.logging.markers', 'REGISTRIES'
@@ -82,13 +83,8 @@ neoForge {
     }
 }
 
-sourceSets.main.resources { srcDir 'src/generated/resources' }
-
 dependencies {
-    // Compile only: at runtime the GAME layer reads the SERVICE layer.
-    compileOnly project(':launch')
     argentumLaunchJar project(path: ':launch', configuration: 'launchArtifact')
-    argentumFullJar project(path: ':', configuration: 'argentumArtifact')
 }
 
 var generateModMetadata = tasks.register("generateModMetadata", ProcessResources) {
@@ -105,7 +101,7 @@ var generateModMetadata = tasks.register("generateModMetadata", ProcessResources
                              mod_description        : mod_description]
     inputs.properties replaceProperties
     expand replaceProperties
-    from "src/main/templates"
+    from(shared.dir('src/main/templates')) { include 'META-INF/neoforge.mods.toml' }
     into "build/generated/sources/modMetadata"
 }
 
@@ -118,22 +114,23 @@ artifacts {
 
 var prepareArgentumLaunchJar = tasks.register('prepareArgentumLaunchJar', Copy) {
     from configurations.argentumLaunchJar
-    into layout.projectDirectory.dir('run/mods')
+    into runRoot.dir('run/mods')
     rename { 'argentum-launch-dev.jar' }
 }
 
-tasks.matching { it.name in ['runClient', 'runServer', 'runGameTestServer', 'runData'] }.configureEach {
+tasks.matching { it.name in ['runClient', 'runServer'] }.configureEach {
     dependsOn prepareArgentumLaunchJar
 }
 
-var prepareArgentumFullJar = tasks.register('prepareArgentumFullJar', Copy) {
-    from configurations.argentumFullJar
-    into layout.projectDirectory.dir('run-prod/mods')
-    rename { 'argentum.jar' }
-}
-
-tasks.matching { it.name == 'runProdClient' }.configureEach {
-    dependsOn prepareArgentumFullJar
+['Client': 'run-prod', 'Server': 'run-prod-server'].each { side, directory ->
+    var prepare = tasks.register("prepareArgentumFullJar${side}", Copy) {
+        from configurations.argentumFullJar
+        into runRoot.dir("${directory}/mods")
+        rename { 'argentum.jar' }
+    }
+    tasks.matching { it.name == "runProd${side}".toString() }.configureEach {
+        dependsOn prepare
+    }
 }
 
 publishing {
@@ -144,7 +141,7 @@ publishing {
     }
     repositories {
         maven {
-            url "file://${project.projectDir}/repo"
+            url "file://${rootProject.projectDir}/mod/repo"
         }
     }
 }

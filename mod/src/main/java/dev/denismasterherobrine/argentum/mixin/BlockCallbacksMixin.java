@@ -18,9 +18,11 @@ public abstract class BlockCallbacksMixin {
     @Inject(method = "onBake", at = @At("HEAD"))
     private void argentum$initCachesInParallel(Registry<Block> registry, CallbackInfo ci) {
         if (BlockStateCaches.initCachesInParallel(this.addedBlocks)) {
+            //? if 1.21.1 {
             for (Block block : this.addedBlocks) {
                 block.getLootTable();
             }
+            //?}
             this.addedBlocks.clear();
         }
     }

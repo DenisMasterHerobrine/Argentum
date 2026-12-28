@@ -15,14 +15,24 @@ import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(PathPackResources.class)
-public abstract class PathPackResourcesMixin implements dev.denismasterherobrine.argentum.common.NamespaceIndex.IndexedRoot {
+public abstract class PathPackResourcesMixin implements dev.denismasterherobrine.argentum.common.NamespaceIndex.Indexed {
     @org.spongepowered.asm.mixin.Shadow
     @org.spongepowered.asm.mixin.Final
     private Path root;
 
     @Override
-    public Path argentum$root() {
-        return this.root;
+    public dev.denismasterherobrine.argentum.common.NamespaceIndex.Names argentum$names(String folder) {
+        String[] names = ((Object) this).getClass() == PathPackResources.class ? LaunchBridge.packIndex(this.root) : null;
+        if (names == null) {
+            return null;
+        }
+        int from = java.util.Arrays.binarySearch(names, folder);
+        from = from < 0 ? -from - 1 : from;
+        int to = from;
+        while (to < names.length && names[to].startsWith(folder)) {
+            to++;
+        }
+        return new dev.denismasterherobrine.argentum.common.NamespaceIndex.Names(java.util.Arrays.asList(names).subList(from, to), folder.length());
     }
 
     @org.spongepowered.asm.mixin.injection.Inject(method = "getResource(Lnet/minecraft/server/packs/PackType;Lnet/minecraft/resources/ResourceLocation;)Lnet/minecraft/server/packs/resources/IoSupplier;",

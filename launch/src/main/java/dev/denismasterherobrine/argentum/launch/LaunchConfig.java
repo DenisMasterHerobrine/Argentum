@@ -1,14 +1,15 @@
 package dev.denismasterherobrine.argentum.launch;
 
-import com.electronwill.nightconfig.core.file.CommentedFileConfig;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.stream.Collectors;
-import net.neoforged.fml.loading.FMLPaths;
+import java.util.stream.Stream;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -19,7 +20,7 @@ public final class LaunchConfig {
 
     private record Feature(String key, boolean def, boolean optimization, String comment) {}
 
-    private static final List<Feature> FEATURES = List.of(
+    private static final List<Feature> ALL = List.of(
             new Feature("dist_cleaner_gate", true, true,
                     "Skip the per-class ASM parse of NeoForge's RuntimeDistCleaner for classes known to carry no @OnlyIn annotation."),
             new Feature("mixin_gate", true, true,
@@ -92,6 +93,8 @@ public final class LaunchConfig {
                     "Do other mods' whole-registry model work once instead of once per event or listener: ModernFix's model location index (built for two events), Puzzles Lib's set of top-level model locations."),
             new Feature("mod_runtime_fixes", true, true,
                     "Undo things other mods do that slow loading down without changing the result: Silicium's linking of BooleanOp's lambdas (called for every cell of every voxel shape merge) gets the JDK's lambdas back (needs class_cache); TACZ reads every cube of its gun models with Gson instances it creates for that cube, which then work out their reflective adapters again each time (the first instances are reused); Silicium works out which of ExtraSounds' sounds are the same on the registration thread (done aside)."),
+            new Feature("shared_shape_answers", true, true,
+                    "While block state caches are filled, answer what vanilla asks about a shape (is it a full block, does this face support something) once per shape object instead of once per block state: many states share few shapes."),
             new Feature("shared_block_shapes", true, true,
                     "Wall blocks: compute the shapes of all side combinations once per set of dimensions instead of once per wall block (every wall block joins the same voxel shapes in its constructor)."),
             new Feature("light_jit_while_loading", true, true,
@@ -118,12 +121,50 @@ public final class LaunchConfig {
                     "With ModernFix's dynamic resources: read and parse the additional models mods register on all cores instead of one after another on the model loading thread."),
             new Feature("parallel_language_files", true, true,
                     "Read and parse language files on all cores instead of one after another on the render thread."),
+            new Feature("fast_atlas_stitching", true, true,
+                    "Look for the place of a sprite in its atlas from where the last sprite of the same size went, instead of asking every filled slot again for every sprite (quadratic in the number of sprites). Every sprite gets the place it always had."),
             new Feature("parallel_mip_levels", true, true,
                     "Make the mip levels of an atlas's sprites on all cores instead of one sprite after another in one task."),
             new Feature("plain_client_console", true, true,
                     "On the client, print log output to the console without setting up an interactive terminal (nothing reads console input on the client). When a launcher pipes the game's output, setting one up starts external processes to probe the console: about 1.5 s on the main thread. The console shows the same lines, without colors."),
             new Feature("drop_unwritten_log_events", true, true,
                     "Drop log messages at levels no configured log output writes (NeoForge's logging setup creates and queues every TRACE message of every mod, e.g. one per mod for every event, only to discard it on the logging thread). Nothing that would reach a log file or the console is lost."));
+
+    // On NeoForge these are in the client config of the mod.
+    private static final List<Feature> MODELS = List.of(
+            new Feature("parallel_model_baking", true, true,
+                    "Bake block and item models on all cores instead of one background thread. Turn off if a mod's custom model loader is not thread-safe (Minecraft 1.21.1 and 1.21.4)."),
+            new Feature("parallel_model_loading", true, true,
+                    "Parse block state definitions and load item models on all cores instead of one background thread (Minecraft 1.21.1)."),
+            new Feature("shared_model_work_once", true, true,
+                    "Load the dependencies and resolve the parents of a model shared by many block states once, not once per state (Minecraft 1.21.1)."));
+
+    // About parts of NeoForge and Forge that Fabric does not have, or fixes for mods of those loaders.
+    private static final Set<String> NOT_ON_FABRIC = Set.of("dist_cleaner_gate", "fast_scan", "fast_module_resolution", "indexed_module_resources", "event_bus_patch",
+            "zip_tuning", "indexed_access_transformers", "batched_access_transformers", "parallel_mod_discovery", "parallel_jar_in_jar", "parallel_mod_metadata",
+            "mod_service_fixes", "early_window_repair", "ordered_dependents", "thread_safe_registrate", "plain_client_console", "drop_unwritten_log_events",
+            "parallel_mod_reload_hooks", "libjf_supertype_index", "loading_screen_mod_fixes", "skip_noop_mod_work", "deferred_mod_work", "shared_mod_model_work",
+            "mod_runtime_fixes", "parallel_model_parsing", "indexed_mod_packs");
+
+    private static final List<Feature> FORGE = List.of(
+            new Feature("forge_plugin_gates", true, true,
+                    "Skip Forge's launch plugins for events and event listeners, capability tokens, extensible enums and object holders for classes known to have none: they have every class parsed to look for them."));
+
+    // About parts Forge for Minecraft 1.20.1 does not have or that are not made for it, or fixes for mods of NeoForge.
+    private static final Set<String> NOT_ON_FORGE = Set.of("fast_scan", "event_bus_patch", "batched_access_transformers", "parallel_mod_discovery",
+            "parallel_jar_in_jar", "parallel_mod_metadata", "mod_service_fixes", "ordered_dependents", "thread_safe_registrate",
+            "parallel_mod_reload_hooks", "libjf_supertype_index", "loading_screen_mod_fixes", "skip_noop_mod_work", "deferred_mod_work", "shared_mod_model_work",
+            "mod_runtime_fixes", "parallel_model_parsing", "indexed_mod_packs");
+
+    private static final List<Feature> FEATURES = features(LoaderBackend.get().versionSuffix());
+
+    private static List<Feature> features(String loader) {
+        return switch (loader) {
+            case "-fabric" -> Stream.concat(ALL.stream().filter(f -> !NOT_ON_FABRIC.contains(f.key())), MODELS.stream()).toList();
+            case "-forge" -> Stream.concat(ALL.stream().filter(f -> !NOT_ON_FORGE.contains(f.key())), FORGE.stream()).toList();
+            default -> ALL;
+        };
+    }
 
     public final boolean disabled;
     public final boolean distCleanerGate;
@@ -156,6 +197,20 @@ public final class LaunchConfig {
         return cfg;
     }
 
+    private static volatile boolean refused;
+
+    public static synchronized void refuse(String minecraftVersion) {
+        if (!refused) {
+            refused = true;
+            instance = null;
+            LOG.warn("Argentum does not support Minecraft {}: it does nothing in this game", minecraftVersion);
+        }
+    }
+
+    public static boolean refused() {
+        return refused;
+    }
+
     public boolean feature(String key) {
         return values.getOrDefault(key, false);
     }
@@ -169,23 +224,26 @@ public final class LaunchConfig {
             fileValues.put(f.key(), f.def());
         }
         try {
-            Path dir = FMLPaths.CONFIGDIR.get();
+            Path dir = LoaderBackend.get().configDir();
             if (dir != null) {
                 Files.createDirectories(dir);
                 Path file = dir.resolve(FILE_NAME);
-                try (CommentedFileConfig cfg = CommentedFileConfig.builder(file).preserveInsertionOrder().build()) {
-                    cfg.load();
-                    migrate(cfg);
-                    for (Feature f : FEATURES) {
-                        fileValues.put(f.key(), readBool(cfg, f.key(), f.def(), f.comment()));
+                ConfigFile cfg = ConfigFile.read(file);
+                migrate(cfg);
+                for (Feature f : FEATURES) {
+                    Boolean value = cfg.bool(f.key());
+                    if (value == null) {
+                        cfg.set(f.key(), Boolean.toString(f.def()), f.comment());
+                    } else {
+                        fileValues.put(f.key(), value);
                     }
-                    cfg.save();
                 }
+                cfg.save(file);
             }
         } catch (Throwable t) {
             LOG.warn("Could not read {}; using defaults", FILE_NAME, t);
         }
-        boolean disabled = prop("disable", false);
+        boolean disabled = refused || prop("disable", false);
         Map<String, Boolean> effective = new LinkedHashMap<>();
         for (Feature f : FEATURES) {
             boolean value = prop(f.key(), fileValues.get(f.key()));
@@ -200,31 +258,25 @@ public final class LaunchConfig {
 
     private static final int CONFIG_REVISION = 1;
 
-    private static void migrate(CommentedFileConfig cfg) {
-        Object stored = cfg.get("config_revision");
-        int revision = stored instanceof Number n ? n.intValue() : 0;
-        if (revision < 1 && Boolean.TRUE.equals(cfg.get("ordered_dependents"))) {
-            cfg.set("ordered_dependents", false);
-            cfg.removeComment("ordered_dependents");
+    private static void migrate(ConfigFile cfg) {
+        int revision = 0;
+        try {
+            String stored = cfg.get("config_revision");
+            revision = stored == null ? 0 : Integer.parseInt(stored);
+        } catch (NumberFormatException e) {
+            // as if it were not there
+        }
+        if (revision < 1 && Boolean.TRUE.equals(cfg.bool("ordered_dependents"))) {
+            cfg.set("ordered_dependents", "false", comment("ordered_dependents"));
             LOG.info("Argentum config: ordered_dependents is now off by default; set it to true again if a pack needs it");
         }
         if (revision < CONFIG_REVISION) {
-            cfg.set("config_revision", CONFIG_REVISION);
-            cfg.setComment("config_revision", " Which revision of Argentum's defaults this file was brought up to. Do not change.");
+            cfg.set("config_revision", Integer.toString(CONFIG_REVISION), "Which revision of Argentum's defaults this file was brought up to. Do not change.");
         }
     }
 
-    private static boolean readBool(CommentedFileConfig cfg, String key, boolean def, String comment) {
-        Object value = cfg.get(key);
-        if (!(value instanceof Boolean b)) {
-            cfg.set(key, def);
-            cfg.setComment(key, " " + comment);
-            return def;
-        }
-        if (cfg.getComment(key) == null) {
-            cfg.setComment(key, " " + comment);
-        }
-        return b;
+    private static String comment(String key) {
+        return FEATURES.stream().filter(f -> f.key().equals(key)).findFirst().orElseThrow().comment();
     }
 
     private static boolean prop(String key, boolean def) {

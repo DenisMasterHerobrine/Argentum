@@ -12,6 +12,9 @@
     "compat.CreateRegistrateThreadSafetyMixin",
     "BlockCallbacksMixin",
     "BlockFullShapeMixin",
+    "BlockShapeAnswersMixin",
+    "SupportTypeMixin",
+    "ShapesMixin",
     "BlocksMixin",
     "BootstrapMixin",
     "BootstrapThreadMixin",
@@ -21,6 +24,11 @@
     "PackEntryAccessor",
     "WallBlockShapesMixin",
     "CrossCollisionShapesMixin",
+    "WallBlockStateShapesMixin",
+    "CrashReportExtenderMixin",
+    "CrossCollisionStateShapesMixin",
+    "JarContentsPackResourcesMixin",
+    "RegistryManagerMixin",
     "FileToIdConverterMixin",
     "MultiPackResourceManagerMixin",
     "CommonModLoaderMixin",
@@ -34,7 +42,11 @@
     "compat.TaczGunPackCopyMixin",
     "compat.FerriteCoreBlockStateCacheMixin",
     "BlockStateIdMapPresizeMixin",
-    "IdMapperAccessor"
+    "IdMapperAccessor",
+    "fabric.ServerStartedMixin",
+    "RebuildCacheMixin",
+    "forge.BlockBakeMixin",
+    "fabric.ModsReadyMixin"
   ],
   "client": [
     "client.BakedQuadAccessor",
@@ -42,6 +54,8 @@
     "client.BlockModelShaperMixin",
     "client.ModelBakeryMixin",
     "client.ModelBakerImplMixin",
+    "client.ModelBakingMixin",
+    "client.ModelBakingTexturesMixin",
     "client.BlockStateModelLoaderMixin",
     "client.LoadingOverlayMixin",
     "client.ModelManagerMixin",
@@ -64,6 +78,9 @@
     "client.compat.FramedBlocksWrappingMixin",
     "client.ModelBakeryAdditionalModelsMixin",
     "client.SpriteLoaderMixin",
+    "client.StitcherMixin",
+    "client.StitcherRegionAccessor",
+    "client.StitcherHolderAccessor",
     "client.SoundManagerMixin",
     "client.compat.SiliciumSharedSoundsMixin",
     "client.compat.JourneyMapFilesMixin",
@@ -75,7 +92,9 @@
     "client.ClientModLoaderMixin",
     "client.compat.PuzzlesLibTopLevelLocationsMixin",
     "client.compat.TaczCubesGsonMixin",
-    "client.compat.TaczParallelParseMixin"
+    "client.compat.TaczParallelParseMixin",
+    "client.fabric.ClientTickMixin",
+    "client.forge.ForgeLoadingOverlayMixin"
   ],
   "server": [
     "ServerMainMixin"

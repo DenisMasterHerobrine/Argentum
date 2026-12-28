@@ -1,14 +1,11 @@
 package dev.denismasterherobrine.argentum.common;
 
-import dev.denismasterherobrine.argentum.LaunchBridge;
 import it.unimi.dsi.fastutil.ints.IntOpenHashSet;
 import it.unimi.dsi.fastutil.objects.ReferenceOpenHashSet;
-import java.nio.file.Path;
-import java.util.Arrays;
+import java.util.List;
 import java.util.Set;
 import net.minecraft.server.packs.PackResources;
 import net.minecraft.server.packs.PackType;
-import net.minecraft.server.packs.PathPackResources;
 
 public final class NamespaceIndex {
     private final IntOpenHashSet hashes = new IntOpenHashSet();
@@ -20,15 +17,11 @@ public final class NamespaceIndex {
         NamespaceIndex index = new NamespaceIndex();
         String folder = type.getDirectory() + "/" + namespace + "/";
         for (PackResources pack : packs) {
-            if (pack != null && pack.getClass() == PathPackResources.class) {
-                Path root = ((IndexedRoot) pack).argentum$root();
-                String[] names = LaunchBridge.packIndex(root);
-                if (names != null) {
-                    index.packs.add(pack);
-                    int i = Arrays.binarySearch(names, folder);
-                    for (i = i < 0 ? -i - 1 : i; i < names.length && names[i].startsWith(folder); i++) {
-                        index.add(names[i], folder.length());
-                    }
+            Names names = pack instanceof Indexed indexed ? indexed.argentum$names(folder) : null;
+            if (names != null) {
+                index.packs.add(pack);
+                for (String name : names.names()) {
+                    index.add(name, names.from());
                 }
             }
         }
@@ -51,7 +44,11 @@ public final class NamespaceIndex {
         return !this.hashes.contains(path.hashCode()) && this.packs.contains(pack);
     }
 
-    public interface IndexedRoot {
-        Path argentum$root();
+    // The files of a pack in a folder; the first "from" characters of each name are the folder.
+    public record Names(List<String> names, int from) {}
+
+    public interface Indexed {
+        // Null when the pack has no index, or is of a class that looks for files in its own way.
+        Names argentum$names(String folder);
     }
 }

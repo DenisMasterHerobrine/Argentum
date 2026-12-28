@@ -13,6 +13,8 @@ public final class ZipPackIndex {
     private final ZipFile zip;
     private final String[] names;
     private final ZipEntry[] entries;
+    // Packs are listed when resources load. A large pack has half a million entries, which would stay for the whole session.
+    public final UntilIdle listed = new UntilIdle();
 
     private ZipPackIndex(ZipFile zip, String[] names, ZipEntry[] entries) {
         this.zip = zip;
@@ -41,6 +43,7 @@ public final class ZipPackIndex {
     }
 
     public Enumeration<ZipEntry> entriesUnder(String prefix) {
+        this.listed.used();
         int from = lowerBound(prefix);
         int to = from;
         while (to < names.length && names[to].startsWith(prefix)) {

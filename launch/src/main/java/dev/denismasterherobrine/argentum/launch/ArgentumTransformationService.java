@@ -8,17 +8,19 @@ import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
 import dev.denismasterherobrine.argentum.launch.gate.PluginSwap;
 import dev.denismasterherobrine.argentum.launch.io.JarPrefetcher;
 import dev.denismasterherobrine.argentum.launch.io.ZipFsTuner;
-import dev.denismasterherobrine.argentum.launch.layer.GameLayerBuilder;
-import dev.denismasterherobrine.argentum.launch.patch.AccessTransformerIndex;
-import dev.denismasterherobrine.argentum.launch.scan.PreparedToml;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
+import dev.denismasterherobrine.argentum.launch.loader.OnModLauncher;
 import java.util.List;
 import java.util.Set;
 import org.jetbrains.annotations.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+// Loaded by NeoForge and by Forge: must not name a class only one of them has.
 public final class ArgentumTransformationService implements ITransformationService {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/launch");
+    // Null if this loader's part could not be started: then nothing is optimized.
+    private static final OnModLauncher LOADER = LoaderBackend.get() instanceof OnModLauncher loader ? loader : null;
 
     @Override
     public @NotNull String name() {
@@ -29,37 +31,47 @@ public final class ArgentumTransformationService implements ITransformationServi
     public void onLoad(IEnvironment env, Set<String> otherServices) {
         StartupTimeline.mark("argentum.service.onLoad");
         LOG.info("Argentum {} launch component loading (other services: {})", version(), otherServices);
+        if (LOADER == null) {
+            return;
+        }
+        LOADER.serviceLoading();
         EarlyStart.finish();
         if (!LaunchConfig.get().disabled) {
-            JarPrefetcher.prefetchDirectory(net.neoforged.fml.loading.FMLPaths.MODSDIR.get());
-            dev.denismasterherobrine.argentum.launch.patch.EarlyWindowRepair.watch();
+            JarPrefetcher.prefetchDirectory(LoaderBackend.get().modsDir());
+            LOADER.serviceLoaded();
         }
     }
 
     @Override
     public void initialize(IEnvironment environment) {
+        if (LOADER == null) {
+            return;
+        }
         LaunchConfig config = LaunchConfig.load();
         if (config.timeline) {
             StartupTimeline.installShutdownHook();
         }
         if (config.disabled) {
-            LOG.info("Argentum disabled via -Dargentum.disable=true (timeline still recorded)");
+            if (!LaunchConfig.refused()) {
+                LOG.info("Argentum disabled via -Dargentum.disable=true (timeline still recorded)");
+            }
             return;
         }
         plainClientConsole(config, environment);
         PluginSwap.install(config);
         PluginSwap.registerLaunchHook(config);
-        AccessTransformerIndex.install();
+        LOADER.initialized(config, environment);
         StartupTimeline.mark("argentum.service.initialized");
     }
 
     @Override
     public List<Resource> completeScan(IModuleLayerManager layerManager) {
         StartupTimeline.mark("modlauncher.completeScan");
-        PreparedToml.clear();
-        ZipFsTuner.tuneAll();
-        JarPrefetcher.prefetch(JarPrefetcher.regularFiles(ZipFsTuner.allJarPaths()));
-        GameLayerBuilder.install();
+        if (LOADER != null) {
+            ZipFsTuner.tuneAll();
+            JarPrefetcher.prefetch(JarPrefetcher.regularFiles(ZipFsTuner.allJarPaths()));
+            LOADER.scanned();
+        }
         return List.of();
     }
 

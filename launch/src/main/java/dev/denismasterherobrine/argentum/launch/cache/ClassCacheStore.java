@@ -33,7 +33,7 @@ import java.util.zip.CRC32C;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-final class ClassCacheStore {
+public final class ClassCacheStore {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/cache");
     private static final int INDEX_MAGIC = 0x41524743;
     private static final int INDEX_FORMAT = 3;
@@ -43,7 +43,7 @@ final class ClassCacheStore {
     private static final long MAX_STRAY = 768L << 20;
     private static final Pending STRAY_COPIED = new Pending("", 0, 0, 0, 0, (byte) 0, null, null);
     private static final long WRITER_LOCK = Long.MAX_VALUE - 1;
-    static final String[] REASONS = {"classloading", "mixin", "computing_frames"};
+    public static final String[] REASONS = {"classloading", "mixin", "computing_frames"};
     static final byte UNCHANGED = 0;
     static final byte BYTES = 1;
 
@@ -195,7 +195,7 @@ final class ClassCacheStore {
         this.envHash = envHash;
     }
 
-    static final class Prepared {
+    public static final class Prepared {
         private final Path dir;
         private final long envHash;
         private final Base base;
@@ -233,7 +233,7 @@ final class ClassCacheStore {
         return null;
     }
 
-    static ClassCacheStore open(Path dir, long envHash, Prepared prepared) {
+    public static ClassCacheStore open(Path dir, long envHash, Prepared prepared) {
         ClassCacheStore store = new ClassCacheStore(dir, envHash);
         try {
             Files.createDirectories(dir);

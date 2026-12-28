@@ -145,7 +145,7 @@ final class NestedJarOpener {
         if (NESTED.putIfAbsent(new Key(jar, entry.toAbsolutePath().normalize().toString()), new Nested(future)) != null) {
             return;
         }
-        EarlyJars.pool().execute(() -> {
+        dev.denismasterherobrine.argentum.launch.Threads.pool().execute(() -> {
             LockFreeJarContents.Opened opened = null;
             try {
                 opened = openNested(entry);

@@ -35,7 +35,7 @@ public final class ParallelModsFolderLocator implements IModFileCandidateLocator
         this.folder = folder;
     }
 
-    static void install(IDiscoveryPipeline pipeline) {
+    public static void install(IModFileCandidateLocator self, IDiscoveryPipeline pipeline) {
         LaunchConfig config = LaunchConfig.get();
         if (config.disabled || !config.feature("parallel_mod_discovery") || !LockFreeJarContents.available()) {
             return;
@@ -49,26 +49,26 @@ public final class ParallelModsFolderLocator implements IModFileCandidateLocator
             Class<?> discovererClass = pipelineClass.getEnclosingClass();
             Object discoverer = lookup.findGetter(pipelineClass, "this$0", discovererClass).invoke(pipeline);
             List<?> locators = (List<?>) lookup.findGetter(discovererClass, "modFileLocators", List.class).invoke(discoverer);
-            Object[] slots = slotsOf(lookup, locators);
+            Object[] slots = Internals.slotsOf(locators);
             Path modsDir = FMLPaths.MODSDIR.get();
-            int self = -1;
+            int own = -1;
             int target = -1;
             for (int i = 0; i < slots.length; i++) {
                 Object l = slots[i];
-                if (l instanceof ArgentumModLocator) {
-                    self = i;
+                if (l == self) {
+                    own = i;
                 } else if (l != null && l.getClass() == ModsFolderLocator.class && target < 0
                         && modsDir.equals(lookup.findGetter(ModsFolderLocator.class, "modFolder", Path.class).invoke(l))) {
                     target = i;
                 }
             }
-            if (target < 0 || self < 0 || target < self) {
-                LOG.info("Mods folder locator not found after Argentum's ({} / {}); mods folder jars are opened by FML", self, target);
+            if (target < 0 || own < 0 || target < own) {
+                LOG.info("Mods folder locator not found after Argentum's ({} / {}); mods folder jars are opened by FML", own, target);
                 return;
             }
             slots[target] = new ParallelModsFolderLocator((ModsFolderLocator) slots[target], modsDir);
             if (NestedJarOpener.available()) {
-                Object[] dependencySlots = slotsOf(lookup, (List<?>) lookup.findGetter(discovererClass, "dependencyLocators", List.class).invoke(discoverer));
+                Object[] dependencySlots = Internals.slotsOf((List<?>) lookup.findGetter(discovererClass, "dependencyLocators", List.class).invoke(discoverer));
                 for (int i = 0; i < dependencySlots.length; i++) {
                     if (dependencySlots[i] != null && dependencySlots[i].getClass() == JarInJarDependencyLocator.class) {
                         dependencySlots[i] = new ParallelJarInJarLocator((JarInJarDependencyLocator) dependencySlots[i]);
@@ -78,17 +78,6 @@ public final class ParallelModsFolderLocator implements IModFileCandidateLocator
         } catch (Throwable t) {
             LOG.info("Could not take the mods folder locator's place; mods folder jars are opened by FML: {}", t.toString());
         }
-    }
-
-    private static Object[] slotsOf(MethodHandles.Lookup lookup, List<?> list) throws Throwable {
-        Class<?> c = list.getClass();
-        if (c.getName().equals("java.util.ImmutableCollections$ListN")) {
-            return (Object[]) lookup.findGetter(c, "elements", Object[].class).invoke(list);
-        }
-        if (c == ArrayList.class) {
-            return (Object[]) lookup.findGetter(ArrayList.class, "elementData", Object[].class).invoke(list);
-        }
-        throw new IllegalStateException("locator list is a " + c.getName());
     }
 
     @Override
@@ -128,7 +117,7 @@ public final class ParallelModsFolderLocator implements IModFileCandidateLocator
                 ahead++;
             }
             StartupTimeline.mark(String.format(Locale.ROOT, "discovery.mods_folder (%d jars, %d opened on %d threads, %d ms)",
-                    files.size(), ahead, EarlyJars.threads(), (System.nanoTime() - start) / 1_000_000));
+                    files.size(), ahead, Math.max(2, dev.denismasterherobrine.argentum.launch.Threads.count("jars", 16)), (System.nanoTime() - start) / 1_000_000));
         } finally {
             EarlyJars.closeRest();
         }

@@ -2,11 +2,11 @@ package dev.denismasterherobrine.argentum.mixin;
 
 import com.mojang.logging.LogUtils;
 import dev.denismasterherobrine.argentum.LaunchBridge;
+//? if 1.21.4 || (fabric && 1.21.1)
+/*import dev.denismasterherobrine.argentum.common.FabricModelLoading;*/
 import dev.denismasterherobrine.argentum.common.OtherMods;
 import java.util.List;
 import java.util.Set;
-import net.neoforged.fml.loading.LoadingModList;
-import net.neoforged.fml.loading.moddiscovery.ModFileInfo;
 import org.objectweb.asm.tree.ClassNode;
 import org.slf4j.Logger;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfigPlugin;
@@ -14,7 +14,7 @@ import org.spongepowered.asm.mixin.extensibility.IMixinInfo;
 
 public final class ArgentumMixinPlugin implements IMixinConfigPlugin {
     private static final Logger LOGGER = LogUtils.getLogger();
-    private static Boolean ferriteCore7;
+    private static Boolean ferriteCoreKnown;
 
     @Override
     public void onLoad(String mixinPackage) {}
@@ -29,17 +29,20 @@ public final class ArgentumMixinPlugin implements IMixinConfigPlugin {
         boolean disabled = Boolean.getBoolean("argentum.disable");
         String name = mixinClassName.substring(mixinClassName.lastIndexOf('.') + 1);
         return switch (name) {
-            case "FerriteCoreDeduplicatorMixin" -> !disabled && ferriteCore7() && ferriteCoreLockFreeDedup();
-            case "FerriteCoreBlockStateCacheMixin" -> ferriteCore7() && !lazyBlockStateCaches()
+            case "FerriteCoreDeduplicatorMixin" -> !disabled && ferriteCoreKnown() && ferriteCoreLockFreeDedup();
+            case "FerriteCoreBlockStateCacheMixin" -> ferriteCoreKnown() && !lazyBlockStateCaches()
                     && (LaunchBridge.feature("parallel_blockstate_cache", true) || LaunchBridge.feature("parallel_vanilla_block_caches", true));
             case "BlockCallbacksMixin" -> LaunchBridge.feature("parallel_blockstate_cache", true) && !lazyBlockStateCaches();
             case "BlocksMixin", "BootstrapMixin" -> LaunchBridge.feature("parallel_vanilla_block_caches", true) && !lazyBlockStateCaches();
-            case "BlockFullShapeMixin" -> !OtherMods.loaded("lithium");
+            case "RebuildCacheMixin" -> LaunchBridge.feature("parallel_blockstate_cache", true) && !lazyBlockStateCaches();
+            case "BlockBakeMixin" -> LaunchBridge.feature("parallel_blockstate_cache", true) && !lazyBlockStateCaches();
+            case "BlockShapeAnswersMixin", "SupportTypeMixin", "ShapesMixin" -> LaunchBridge.feature("shared_shape_answers", true);
             case "FilePackResourcesMixin" -> LaunchBridge.feature("indexed_zip_packs", true);
             case "FallbackResourceManagerMixin", "PackEntryAccessor", "PathPackResourcesMixin" -> LaunchBridge.present() && LaunchBridge.feature("indexed_mod_packs", true);
-            case "WallBlockShapesMixin", "CrossCollisionShapesMixin" -> LaunchBridge.feature("shared_block_shapes", true);
+            case "WallBlockShapesMixin", "CrossCollisionShapesMixin", "WallBlockStateShapesMixin", "CrossCollisionStateShapesMixin" -> LaunchBridge.feature("shared_block_shapes", true);
             case "ClientLanguageMixin" -> LaunchBridge.feature("parallel_language_files", true);
             case "SpriteLoaderMixin" -> LaunchBridge.feature("parallel_mip_levels", true);
+            case "StitcherMixin", "StitcherRegionAccessor", "StitcherHolderAccessor" -> LaunchBridge.feature("fast_atlas_stitching", true);
             case "BootstrapThreadMixin" -> LaunchBridge.feature("boost_startup_threads", true);
             case "StateDefinitionMixin" -> LaunchBridge.feature("fast_state_definitions", true);
             case "AnnihilatorRuleSetMixin" -> LaunchBridge.feature("mod_runtime_fixes", true) && "1.0.3".equals(OtherMods.version("dominionannihilator"));
@@ -58,11 +61,13 @@ public final class ArgentumMixinPlugin implements IMixinConfigPlugin {
             case "ExtraSoundsCacheMixin" -> LaunchBridge.feature("mod_runtime_fixes", true)
                     && String.valueOf(OtherMods.version("extrasounds")).startsWith("1.5.");
             case "ModernFixBakeHelperMixin" -> LaunchBridge.feature("shared_mod_model_work", true) && dynamicResources()
-                    && String.valueOf(OtherMods.version("modernfix")).startsWith("5.27.");
+                    && OtherMods.modernFixModelLocationsKnown() && OtherMods.modernFixHas(targetClassName);
             case "ModelBakeryMixin", "ModelBakerImplMixin", "BlockStateModelLoaderMixin", "ModelManagerMixin" -> !dynamicResources();
             case "ModelLocationsWindowMixin" -> dynamicResources();
+            case "JarContentsPackResourcesMixin" -> LaunchBridge.feature("indexed_mod_packs", true);
+            case "ModelBakingMixin", "ModelBakingTexturesMixin" -> !disabled && !dynamicResources();
             case "BlockModelShaperMixin" -> true;
-            case "FabricModelLoadingDispatcherMixin" -> !disabled && !dynamicResources();
+            case "FabricModelLoadingDispatcherMixin" -> !disabled && !dynamicResources() /*? if 1.21.4 || (fabric && 1.21.1) {*/ /*&& FabricModelLoading.safe() *//*?}*/;
             case "MoreCullingListenersMixin" -> reloadHooks() && "1.0.10".equals(OtherMods.version("moreculling"))
                     && !lazyBlockStateCaches() && !dynamicResources();
             case "SophisticatedBackpacksShapesMixin" -> reloadHooks() && OtherMods.loaded("sophisticatedbackpacks") && !dynamicResources();
@@ -82,9 +87,11 @@ public final class ArgentumMixinPlugin implements IMixinConfigPlugin {
                     && String.valueOf(OtherMods.version("ballistix")).startsWith("1.1.");
             case "ClientMainMixin", "ServerMainMixin" -> LaunchBridge.feature("parallel_bootstrap_work", true);
             case "BlockStateIdMapPresizeMixin", "IdMapperAccessor", "ModelReloadEndMixin" -> !disabled;
+            case "ReloadableResourceManagerMixin", "ProfiledReloadInstanceMixin", "ProfiledReloadInstanceStateAccessor" -> !disabled;
             case "MoreCullingLazyShapesMixin" -> LaunchBridge.feature("deferred_mod_work", true) && dynamicResources()
                     && ("1.0.9".equals(OtherMods.version("moreculling")) || "1.0.10".equals(OtherMods.version("moreculling")));
-            case "ModernFixLocationBuilderMixin" -> LaunchBridge.feature("shared_mod_model_work", true) && dynamicResources();
+            case "ModernFixLocationBuilderMixin" -> LaunchBridge.feature("shared_mod_model_work", true) && dynamicResources()
+                    && OtherMods.modernFixHas(targetClassName);
             case "PuzzlesLibTopLevelLocationsMixin" -> LaunchBridge.feature("shared_mod_model_work", true)
                     && String.valueOf(OtherMods.version("puzzleslib")).startsWith("21.1.");
             default -> true;
@@ -131,25 +138,23 @@ public final class ArgentumMixinPlugin implements IMixinConfigPlugin {
         return true;
     }
 
-    private static synchronized boolean ferriteCore7() {
-        if (ferriteCore7 == null) {
-            ferriteCore7 = false;
+    private static synchronized boolean ferriteCoreKnown() {
+        if (ferriteCoreKnown == null) {
+            ferriteCoreKnown = false;
             try {
-                ModFileInfo ferritecore = LoadingModList.get().getModFileById("ferritecore");
-                if (ferritecore != null && !ferritecore.getMods().isEmpty()) {
-                    int major = ferritecore.getMods().getFirst().getVersion().getMajorVersion();
-                    if (major == 7) {
-                        LOGGER.info("FerriteCore {} detected: applying Argentum's FerriteCore compatibility", ferritecore.getMods().getFirst().getVersion());
-                        ferriteCore7 = true;
+                if (OtherMods.loaded("ferritecore")) {
+                    if (OtherMods.majorVersion("ferritecore") == OtherMods.FERRITECORE) {
+                        LOGGER.info("FerriteCore {} detected: applying Argentum's FerriteCore compatibility", OtherMods.version("ferritecore"));
+                        ferriteCoreKnown = true;
                     } else {
-                        LOGGER.warn("FerriteCore {} is not a tested version (7.x); Argentum leaves it alone", ferritecore.getMods().getFirst().getVersion());
+                        LOGGER.warn("FerriteCore {} is not a tested version ({}.x); Argentum leaves it alone", OtherMods.version("ferritecore"), OtherMods.FERRITECORE);
                     }
                 }
             } catch (Throwable t) {
                 LOGGER.warn("Could not determine the FerriteCore version; Argentum leaves it alone", t);
             }
         }
-        return ferriteCore7;
+        return ferriteCoreKnown;
     }
 
     @Override

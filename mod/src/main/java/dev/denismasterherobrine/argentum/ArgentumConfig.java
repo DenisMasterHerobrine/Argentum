@@ -1,8 +1,26 @@
 package dev.denismasterherobrine.argentum;
 
+//? if fabric || 1.21.4
+/*import dev.denismasterherobrine.argentum.common.FabricModelLoading;*/
+//? if neoforge
 import net.neoforged.neoforge.common.ModConfigSpec;
 
 public final class ArgentumConfig {
+    //? if fabric {
+    /*private ArgentumConfig() {}
+
+    public static boolean parallelModelBaking() {
+        return LaunchBridge.feature("parallel_model_baking", true) && FabricModelLoading.safe();
+    }
+
+    public static boolean parallelModelLoading() {
+        return LaunchBridge.feature("parallel_model_loading", true) && FabricModelLoading.safe();
+    }
+
+    public static boolean sharedModelWorkOnce() {
+        return LaunchBridge.feature("shared_model_work_once", true);
+    }
+    *///?} else {
     public static final ModConfigSpec CLIENT_SPEC;
     public static final ModConfigSpec.BooleanValue PARALLEL_MODEL_BAKING;
     public static final ModConfigSpec.BooleanValue PARALLEL_MODEL_LOADING;
@@ -28,7 +46,7 @@ public final class ArgentumConfig {
     private ArgentumConfig() {}
 
     public static boolean parallelModelBaking() {
-        return value("parallel_model_baking", PARALLEL_MODEL_BAKING);
+        return value("parallel_model_baking", PARALLEL_MODEL_BAKING) /*? if 1.21.4 {*/ /*&& FabricModelLoading.safe() *//*?}*/;
     }
 
     public static boolean parallelModelLoading() {
@@ -55,4 +73,5 @@ public final class ArgentumConfig {
             return value.getDefault();
         }
     }
+    //?}
 }

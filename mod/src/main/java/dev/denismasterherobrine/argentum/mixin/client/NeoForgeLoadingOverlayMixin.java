@@ -18,8 +18,6 @@ public abstract class NeoForgeLoadingOverlayMixin {
     @Inject(method = "render", at = @At(value = "FIELD", target = "Lnet/neoforged/neoforge/client/loading/NeoForgeLoadingOverlay;fadeOutStart:J",
             opcode = Opcodes.PUTFIELD, shift = At.Shift.AFTER))
     private void argentum$skipFade(GuiGraphics graphics, int mouseX, int mouseY, float partialTick, CallbackInfo ci) {
-        if (StartupOverlay.skipFade()) {
-            this.fadeOutStart -= 2000L;
-        }
+        this.fadeOutStart = StartupOverlay.fadeOutStart(this.fadeOutStart);
     }
 }

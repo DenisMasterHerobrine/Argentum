@@ -26,12 +26,12 @@ public abstract class ProfiledReloadInstanceMixin {
         sorted.sort(Comparator.comparingLong(ProfiledReloadInstanceMixin::argentum$total).reversed());
         long blocking = 0;
         for (ProfiledReloadInstance.State state : states) {
-            blocking += ((ProfiledReloadInstanceStateAccessor) state).argentum$reloadNanos().get();
+            blocking += argentum$accessor(state).argentum$reloadNanos().get();
         }
         LaunchBridge.mark(String.format("reload.finished (%d listeners, %d ms applying on the main thread in total; slowest:)",
                 states.size(), TimeUnit.NANOSECONDS.toMillis(blocking)));
         for (int i = 0; i < Math.min(ARGENTUM$SHOWN, sorted.size()); i++) {
-            ProfiledReloadInstanceStateAccessor s = (ProfiledReloadInstanceStateAccessor) sorted.get(i);
+            ProfiledReloadInstanceStateAccessor s = argentum$accessor(sorted.get(i));
             LaunchBridge.mark(String.format("    %-40s prepare %6d ms, apply %6d ms", s.argentum$name(),
                     TimeUnit.NANOSECONDS.toMillis(s.argentum$preparationNanos().get()), TimeUnit.NANOSECONDS.toMillis(s.argentum$reloadNanos().get())));
         }
@@ -39,7 +39,13 @@ public abstract class ProfiledReloadInstanceMixin {
 
     @Unique
     private static long argentum$total(ProfiledReloadInstance.State state) {
-        ProfiledReloadInstanceStateAccessor s = (ProfiledReloadInstanceStateAccessor) state;
+        ProfiledReloadInstanceStateAccessor s = argentum$accessor(state);
         return s.argentum$preparationNanos().get() + s.argentum$reloadNanos().get();
+    }
+
+    // Through Object: the class is a final record since 1.21.4.
+    @Unique
+    private static ProfiledReloadInstanceStateAccessor argentum$accessor(ProfiledReloadInstance.State state) {
+        return (ProfiledReloadInstanceStateAccessor) (Object) state;
     }
 }

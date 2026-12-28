@@ -16,14 +16,20 @@ public abstract class ClientMainMixin {
         dev.denismasterherobrine.argentum.common.MixinAudit.runIfAsked();
     }
 
+    //? if >=1.20.5 {
     @WrapOperation(method = "main", at = @At(value = "INVOKE",
             target = "Lnet/minecraft/util/datafix/DataFixers;optimize(Ljava/util/Set;)Ljava/util/concurrent/CompletableFuture;"), require = 0)
     private static CompletableFuture<?> argentum$buildDataFixersBeside(Set<?> types, Operation<CompletableFuture<?>> original) {
         return ParallelBootstrap.dataFixers(() -> original.call(types));
     }
+    //?}
 
     @WrapOperation(method = "main", at = @At(value = "INVOKE", target = "Lnet/minecraft/CrashReport;preload()V"), require = 0)
     private static void argentum$preloadCrashReportBeside(Operation<Void> original) {
+        //? if <1.20.5 {
+        /*// Built when their class is first used, after this.
+        ParallelBootstrap.dataFixersAhead(net.minecraft.util.datafix.DataFixers::getDataFixer);
+        *///?}
         ParallelBootstrap.crashReportPreload(() -> original.call());
     }
 }

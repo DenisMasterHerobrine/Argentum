@@ -2,13 +2,23 @@ package dev.denismasterherobrine.argentum.common;
 
 import com.mojang.logging.LogUtils;
 import dev.denismasterherobrine.argentum.LaunchBridge;
+import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Supplier;
+//? if !fabric {
+import net.neoforged.fml.CrashReportCallables;
+import net.neoforged.fml.ISystemReportExtender;
+//?}
 import org.slf4j.Logger;
 
 public final class ParallelBootstrap {
     private static final Logger LOGGER = LogUtils.getLogger();
+
+    //? if !fabric {
+    // Set on the preloading thread only.
+    private static final ThreadLocal<List<ISystemReportExtender>> PRELOAD_CALLBACKS = new ThreadLocal<>();
+    //?}
 
     private ParallelBootstrap() {}
 
@@ -66,7 +76,13 @@ public final class ParallelBootstrap {
             preload.run();
             return;
         }
+        //? if !fabric {
+        // Mods add theirs while the preload runs; they are not called for it, as in the original order.
+        List<ISystemReportExtender> callbacks = CrashReportCallables.allCrashCallables();
+        //?}
         Thread thread = new Thread(() -> {
+            //? if !fabric
+            PRELOAD_CALLBACKS.set(callbacks);
             try {
                 preload.run();
             } catch (Throwable t) {
@@ -77,4 +93,10 @@ public final class ParallelBootstrap {
         thread.setDaemon(true);
         thread.start();
     }
+
+    //? if !fabric {
+    public static List<ISystemReportExtender> preloadCallbacks() {
+        return PRELOAD_CALLBACKS.get();
+    }
+    //?}
 }

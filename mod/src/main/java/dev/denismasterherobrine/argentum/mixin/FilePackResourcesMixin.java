@@ -19,10 +19,18 @@ public abstract class FilePackResourcesMixin {
     @Unique
     private volatile ZipPackIndex argentum$index;
 
+    //? if >=1.20.2 {
     @Shadow
     private String addPrefix(String path) {
         throw new AssertionError();
     }
+    //?} else {
+    /*// Packs had no overlays yet.
+    @Unique
+    private String addPrefix(String path) {
+        return path;
+    }
+    *///?}
 
     @WrapOperation(method = "listResources", at = @At(value = "INVOKE", target = "Ljava/util/zip/ZipFile;entries()Ljava/util/Enumeration;"))
     private Enumeration<? extends ZipEntry> argentum$entriesOfNamespace(ZipFile zip, Operation<Enumeration<? extends ZipEntry>> original,
@@ -50,11 +58,19 @@ public abstract class FilePackResourcesMixin {
             synchronized (this) {
                 index = this.argentum$index;
                 if (index == null || !index.isFor(zip)) {
-                    index = ZipPackIndex.build(zip);
-                    this.argentum$index = index;
+                    ZipPackIndex built = ZipPackIndex.build(zip);
+                    this.argentum$index = index = built;
+                    built.listed.then(() -> argentum$forget(built));
                 }
             }
         }
         return index;
+    }
+
+    @Unique
+    private synchronized void argentum$forget(ZipPackIndex index) {
+        if (this.argentum$index == index) {
+            this.argentum$index = null;
+        }
     }
 }

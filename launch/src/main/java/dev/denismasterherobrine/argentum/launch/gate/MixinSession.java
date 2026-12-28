@@ -8,10 +8,6 @@ import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.MixinEnvironment;
-import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
-import org.spongepowered.asm.mixin.transformer.IMixinTransformerFactory;
-import org.spongepowered.asm.service.ISyntheticClassRegistry;
-import org.spongepowered.asm.service.modlauncher.MixinTransformationHandler;
 
 public final class MixinSession {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/gate");
@@ -24,7 +20,8 @@ public final class MixinSession {
         return pinned;
     }
 
-    static void pin(MixinTransformationHandler handler) {
+    // lock: what the loader holds while it hands Mixin a class.
+    public static void pin(Object transformer, Object lock) {
         try {
             MethodHandles.Lookup lookup = Internals.lookup();
             ClassLoader cl = MixinEnvironment.class.getClassLoader();
@@ -34,26 +31,12 @@ public final class MixinSession {
             Class<?> coprocessorsClass = Class.forName("org.spongepowered.asm.mixin.transformer.MixinCoprocessors", false, cl);
             Field processorId = processorClass.getDeclaredField("sessionId");
             Field accessorId = accessorClass.getDeclaredField("sessionId");
-            MethodHandle factoryGetter = lookup.findGetter(MixinTransformationHandler.class, "transformerFactory", IMixinTransformerFactory.class);
-            MethodHandle transformerGetter = lookup.findGetter(MixinTransformationHandler.class, "transformer", IMixinTransformer.class);
-            MethodHandle transformerSetter = lookup.findSetter(MixinTransformationHandler.class, "transformer", IMixinTransformer.class);
-            MethodHandle registrySetter = lookup.findSetter(MixinTransformationHandler.class, "registry", ISyntheticClassRegistry.class);
             MethodHandle processorGetter = lookup.findGetter(transformerClass, "processor", processorClass);
             MethodHandle coprocessorsGetter = lookup.findGetter(processorClass, "coprocessors", coprocessorsClass);
             MethodHandle transformedCount = lookup.findGetter(processorClass, "transformedCount", int.class);
-            synchronized (handler) {
+            synchronized (lock) {
                 if (pinned) {
                     return;
-                }
-                IMixinTransformer transformer = (IMixinTransformer) transformerGetter.invoke(handler);
-                if (transformer == null) {
-                    IMixinTransformerFactory factory = (IMixinTransformerFactory) factoryGetter.invoke(handler);
-                    if (factory == null) {
-                        return;
-                    }
-                    transformer = factory.createTransformer();
-                    transformerSetter.invoke(handler, transformer);
-                    registrySetter.invoke(handler, transformer.getExtensions().getSyntheticClassRegistry());
                 }
                 if (transformer.getClass() != transformerClass) {
                     LOG.info("Mixin's transformer is a {}; its session id stays random", transformer.getClass().getName());

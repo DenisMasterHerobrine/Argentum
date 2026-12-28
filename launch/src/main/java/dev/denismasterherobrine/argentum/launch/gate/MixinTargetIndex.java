@@ -2,49 +2,37 @@ package dev.denismasterherobrine.argentum.launch.gate;
 
 import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.index.ClassHierarchy;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodType;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
+import java.util.concurrent.locks.ReentrantLock;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.Mixins;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
-import org.spongepowered.asm.service.MixinService;
-import org.spongepowered.asm.service.modlauncher.MixinServiceModLauncher;
-import org.spongepowered.asm.service.modlauncher.MixinTransformationHandler;
-import org.spongepowered.asm.service.modlauncher.ModLauncherClassTracker;
 
-final class MixinTargetIndex {
+public final class MixinTargetIndex {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/gate");
 
     private record Snapshot(int registeredCount, int configCount, Set<String> targets, Set<String> mixinPackages) {}
 
-    private final MixinServiceModLauncher service;
     private final Class<?> transformerClass;
-    private final MethodHandle transformationHandlerGetter;
-    private final MethodHandle transformerGetter;
     private final MethodHandle processorGetter;
     private final MethodHandle configsGetter;
     private final MethodHandle pendingConfigsGetter;
     private final MethodHandle unhandledTargetsGetter;
+    private final ReentrantLock refreshing = new ReentrantLock();
     private volatile Snapshot snapshot;
     private volatile boolean broken;
 
-    MixinTargetIndex() throws Throwable {
-        Object svc = MixinService.getService();
-        if (!(svc instanceof MixinServiceModLauncher ml)) {
-            throw new IllegalStateException("Unexpected Mixin service " + svc.getClass().getName());
-        }
-        this.service = ml;
+    public MixinTargetIndex() throws Throwable {
         var lookup = Internals.lookup();
-        this.transformationHandlerGetter = lookup.findGetter(MixinServiceModLauncher.class, "transformationHandler", MixinTransformationHandler.class);
         Class<?> transformerClass = Internals.classByName("org.spongepowered.asm.mixin.transformer.MixinTransformer", MixinEnvironment.class);
         this.transformerClass = transformerClass;
-        this.transformerGetter = lookup.findGetter(MixinTransformationHandler.class, "transformer",
-                Internals.classByName("org.spongepowered.asm.mixin.transformer.IMixinTransformer", MixinEnvironment.class));
         Class<?> processorClass = Internals.classByName("org.spongepowered.asm.mixin.transformer.MixinProcessor", MixinEnvironment.class);
         this.processorGetter = lookup.findGetter(transformerClass, "processor", processorClass);
         this.configsGetter = lookup.findGetter(processorClass, "configs", List.class);
@@ -53,115 +41,73 @@ final class MixinTargetIndex {
         this.unhandledTargetsGetter = lookup.findVirtual(configClass, "getUnhandledTargets", MethodType.methodType(Set.class));
     }
 
-    ModLauncherClassTracker classTracker() {
-        return service.getClassTracker() instanceof ModLauncherClassTracker t ? t : null;
+    boolean isKnownUntargeted(String className) {
+        return Boolean.FALSE.equals(claims(className));
     }
 
-    boolean isKnownUntargeted(String className) {
-        if (broken) {
-            return false;
+    private static final ThreadLocal<Boolean> SILENT = ThreadLocal.withInitial(() -> false);
+
+    // Verify mode: Mixin decides itself while this runs.
+    public static <T> T withoutIndex(java.util.function.Supplier<T> work) {
+        SILENT.set(true);
+        try {
+            return work.get();
+        } finally {
+            SILENT.remove();
+        }
+    }
+
+    // Whether Mixin or what a mod has put around it wants the class; null if this cannot tell.
+    public Boolean claims(String className) {
+        Set<String> wrapperTargets;
+        try {
+            wrapperTargets = MixinWrappers.interfaces(LoaderBackend.get().mixinTransformer());
+        } catch (Throwable t) {
+            wrapperTargets = null;
+        }
+        if (wrapperTargets == null) {
+            return null;
+        }
+        Boolean own = ownClaims(className);
+        if (Boolean.FALSE.equals(own) && !wrapperTargets.isEmpty() && ClassHierarchy.mayImplement(className.replace('.', '/'), wrapperTargets)) {
+            return Boolean.TRUE;
+        }
+        return own;
+    }
+
+    // Whether Mixin itself wants the class; null if this cannot tell yet.
+    public Boolean ownClaims(String className) {
+        if (broken || SILENT.get()) {
+            return null;
         }
         Snapshot snap = snapshot;
         try {
-            if (!stockTransformer()) {
-                return false;
-            }
             if (snap == null || needsRefresh(snap)) {
                 snap = refresh();
                 if (snap == null) {
-                    return false;
+                    return null;
                 }
             }
         } catch (Throwable t) {
             if (snapshot == null && !(t instanceof Error)) {
                 notReady("Mixin is still being set up (" + t + ")");
-                return false;
+                return null;
             }
             broken = true;
             LOG.warn("Mixin target index broken; mixin gate stays passive", t);
-            return false;
+            return null;
         }
         if (snap.targets.contains(className)) {
-            return false;
-        }
-        Set<String> wrapperTargets = this.wrapperInterfaceTargets;
-        if (!wrapperTargets.isEmpty() && ClassHierarchy.mayImplement(className.replace('.', '/'), wrapperTargets)) {
-            return false;
+            return Boolean.TRUE;
         }
         int dot = className.lastIndexOf('.');
         while (dot > 0) {
             if (snap.mixinPackages.contains(className.substring(0, dot))) {
-                return false;
+                return Boolean.TRUE;
             }
             dot = className.lastIndexOf('.', dot - 1);
         }
-        return true;
-    }
-
-    private volatile Object handler;
-    private volatile Object knownWrapper;
-    private volatile Set<String> wrapperInterfaceTargets = Set.of();
-
-    private static final String LIBJF_TRANSFORMER = "io.gitlab.jfronny.libjf.unsafe.asm.AsmTransformer";
-    private static final String LIBJF_INTERFACE_PATCH = "io.gitlab.jfronny.libjf.unsafe.asm.patch.targeting.InterfaceImplTargetPatch";
-
-    private boolean stockTransformer() throws Throwable {
-        Object h = handler;
-        if (h == null) {
-            h = transformationHandlerGetter.invoke(service);
-            handler = h;
-        }
-        Object t = transformerGetter.invoke(h);
-        if (t == null || t.getClass() == transformerClass || t == knownWrapper) {
-            return true;
-        }
-        Set<String> libjf = libjfInterfaceTargets(t);
-        if (libjf != null) {
-            wrapperInterfaceTargets = libjf;
-            knownWrapper = t;
-            LOG.info("Mixin's transformer is wrapped by LibJF; its patches target implementations of {}, which the mixin gate always passes on", libjf);
-            return true;
-        }
-        broken = true;
-        LOG.info("Mixin's transformer is wrapped by {}, which may transform any class; the mixin gate stays passive", t.getClass().getName());
-        return false;
-    }
-
-    private Set<String> libjfInterfaceTargets(Object wrapper) {
-        try {
-            Class<?> c = wrapper.getClass();
-            if (!c.getName().equals(LIBJF_TRANSFORMER)) {
-                return null;
-            }
-            var lookup = Internals.lookup();
-            Object delegate = lookup.findGetter(c, "delegate", Internals.classByName("org.spongepowered.asm.mixin.transformer.IMixinTransformer", MixinEnvironment.class)).invoke(wrapper);
-            if (delegate == null || delegate.getClass() != transformerClass) {
-                return null;
-            }
-            Set<?> configs = (Set<?>) lookup.findGetter(c, "asmConfigs", Set.class).invoke(wrapper);
-            if (configs == null) {
-                return null;
-            }
-            Set<String> targets = new HashSet<>();
-            for (Object config : configs) {
-                Set<?> patches = (Set<?>) lookup.findVirtual(config.getClass(), "getPatches", MethodType.methodType(Set.class)).invoke(config);
-                for (Object patch : patches) {
-                    if (!patch.getClass().getName().equals(LIBJF_INTERFACE_PATCH)) {
-                        LOG.info("LibJF patch {} is not an interface-targeted patch", patch.getClass().getName());
-                        return null;
-                    }
-                    String itf = (String) lookup.findGetter(patch.getClass(), "targetInterface", String.class).invoke(patch);
-                    if (itf == null) {
-                        return null;
-                    }
-                    targets.add(itf.replace('.', '/'));
-                }
-            }
-            return Set.copyOf(targets);
-        } catch (Throwable t) {
-            LOG.info("Could not inspect LibJF's transformer: {}", t.toString());
-            return null;
-        }
+        return Boolean.FALSE;
     }
 
     private boolean needsRefresh(Snapshot snap) throws Throwable {
@@ -174,7 +120,7 @@ final class MixinTargetIndex {
     }
 
     private Object activeTransformer() {
-        Object transformer = MixinEnvironment.getCurrentEnvironment().getActiveTransformer();
+        Object transformer = MixinWrappers.unwrapped(MixinEnvironment.getCurrentEnvironment().getActiveTransformer());
         if (transformer == null) {
             notReady("transformer not created");
             return null;
@@ -204,7 +150,7 @@ final class MixinTargetIndex {
         return processor == null ? List.of() : (List<?>) pendingConfigsGetter.invoke(processor);
     }
 
-    private String lastReason;
+    private volatile String lastReason;
 
     private void notReady(String reason) {
         if (!reason.equals(lastReason)) {
@@ -213,7 +159,19 @@ final class MixinTargetIndex {
         }
     }
 
-    private synchronized Snapshot refresh() throws Throwable {
+    private Snapshot refresh() throws Throwable {
+        // Not waited for: this thread may be loading a class the other one needs for it.
+        if (!refreshing.tryLock()) {
+            return null;
+        }
+        try {
+            return read();
+        } finally {
+            refreshing.unlock();
+        }
+    }
+
+    private Snapshot read() throws Throwable {
         int registered = Mixins.getConfigs().size();
         List<?> configs = configs();
         if (configs == null || configs.isEmpty()) {

@@ -10,7 +10,8 @@ import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(Blocks.class)
 public abstract class BlocksMixin {
-    @WrapOperation(method = "<clinit>", at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/state/BlockState;initCache()V"))
+    // Since 26.3 the loop is in a lambda of the static initialiser.
+    @WrapOperation(method = /*? if >=26.3 {*/ /*"/^lambda\\$static\\$\\d+$/" *//*?} else {*/ "<clinit>" /*?}*/, at = @At(value = "INVOKE", target = "Lnet/minecraft/world/level/block/state/BlockState;initCache()V"))
     private static void argentum$recordCacheInit(BlockState state, Operation<Void> original) {
         if (!VanillaBlockCaches.record(state, original)) {
             original.call(state);

@@ -9,30 +9,37 @@ import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
-import net.neoforged.fml.loading.FMLLoader;
-import net.neoforged.fml.loading.ImmediateWindowHandler;
-import net.neoforged.neoforgespi.earlywindow.ImmediateWindowProvider;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+// The early window of NeoForge and of Forge, which it comes from: both have the defect.
 public final class EarlyWindowRepair {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/window");
-    private static final String DISPLAY_WINDOW = "net.neoforged.fml.earlydisplay.DisplayWindow";
     private static final int ATTEMPTS = 3;
 
-    private EarlyWindowRepair() {}
+    private final Class<?> handler;
+    private final Class<?> providers;
+    private final Supplier<String[]> versions;
 
-    public static void watch() {
+    private EarlyWindowRepair(Class<?> handler, Class<?> providers, Supplier<String[]> versions) {
+        this.handler = handler;
+        this.providers = providers;
+        this.versions = versions;
+    }
+
+    // handler: the loader's ImmediateWindowHandler; providers: its ImmediateWindowProvider; versions: of the game and the loader, null while not known.
+    public static void watch(Class<?> handler, Class<?> providers, Supplier<String[]> versions) {
         LaunchConfig config = LaunchConfig.get();
         if (config.disabled || !config.feature("early_window_repair")) {
             return;
         }
-        Thread thread = new Thread(EarlyWindowRepair::run, "argentum-early-window");
+        Thread thread = new Thread(new EarlyWindowRepair(handler, providers, versions)::run, "argentum-early-window");
         thread.setDaemon(true);
         thread.start();
     }
 
-    private static void run() {
+    private void run() {
         try {
             Object window = displayWindow();
             if (window == null) {
@@ -53,7 +60,7 @@ public final class EarlyWindowRepair {
                         return;
                     }
                 }
-                var version = awaitVersion();
+                String[] version = awaitVersion();
                 if (version == null) {
                     return;
                 }
@@ -61,7 +68,7 @@ public final class EarlyWindowRepair {
                 ScheduledExecutorService scheduler = (ScheduledExecutorService) Internals.getField(window, type, "renderScheduler", ScheduledExecutorService.class);
                 ScheduledFuture<?> again = scheduler.schedule(() -> {
                     try {
-                        initRender.invoke(window, version.mcVersion(), version.neoForgeVersion());
+                        initRender.invoke(window, version[0], version[1]);
                     } catch (RuntimeException | Error e) {
                         throw e;
                     } catch (Throwable t) {
@@ -78,21 +85,21 @@ public final class EarlyWindowRepair {
         }
     }
 
-    private static boolean readWhileConfigWasReloaded(Throwable t) {
+    private boolean readWhileConfigWasReloaded(Throwable t) {
         if (!(t instanceof NullPointerException)) {
             return false;
         }
         for (StackTraceElement frame : t.getStackTrace()) {
-            if (frame.getClassName().equals("net.neoforged.fml.loading.FMLConfig")) {
+            if (frame.getClassName().equals(handler.getPackageName() + ".FMLConfig")) {
                 return true;
             }
         }
         return false;
     }
 
-    private static net.neoforged.fml.loading.VersionInfo awaitVersion() throws InterruptedException {
+    private String[] awaitVersion() throws InterruptedException {
         for (int i = 0; i < 500; i++) {
-            net.neoforged.fml.loading.VersionInfo version = FMLLoader.versionInfo();
+            String[] version = versions.get();
             if (version != null) {
                 return version;
             }
@@ -101,15 +108,16 @@ public final class EarlyWindowRepair {
         return null;
     }
 
-    private static Object displayWindow() throws Throwable {
-        Object provider = Internals.lookup().findStaticGetter(ImmediateWindowHandler.class, "provider", ImmediateWindowProvider.class).invoke();
+    private Object displayWindow() throws Throwable {
+        String displayWindow = handler.getPackageName().replace(".loading", ".earlydisplay") + ".DisplayWindow";
+        Object provider = Internals.lookup().findStaticGetter(handler, "provider", providers).invoke();
         for (int depth = 0; provider != null && depth < 4; depth++) {
-            if (provider.getClass().getName().equals(DISPLAY_WINDOW)) {
+            if (provider.getClass().getName().equals(displayWindow)) {
                 return provider;
             }
             Object inner = null;
             for (Field f : provider.getClass().getDeclaredFields()) {
-                if (ImmediateWindowProvider.class.isAssignableFrom(f.getType()) && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
+                if (providers.isAssignableFrom(f.getType()) && !java.lang.reflect.Modifier.isStatic(f.getModifiers())) {
                     inner = Internals.lookup().unreflectGetter(f).invoke(provider);
                 }
             }

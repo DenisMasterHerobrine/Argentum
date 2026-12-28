@@ -6,7 +6,9 @@ import java.util.List;
 import java.util.concurrent.ConcurrentLinkedQueue;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.ForkJoinWorkerThread;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
+import java.util.stream.IntStream;
 import org.slf4j.Logger;
 
 public final class ParallelWork {
@@ -43,12 +45,21 @@ public final class ParallelWork {
 
     public static <T> List<T> runCollectingFailures(List<T> items, Consumer<T> action, String what) {
         ConcurrentLinkedQueue<T> failed = new ConcurrentLinkedQueue<>();
-        pool().submit(() -> items.parallelStream().forEach(item -> {
-            try {
-                action.accept(item);
-            } catch (Throwable t) {
-                failed.add(item);
-                LOGGER.warn("{} failed on a worker thread for {}; it will be redone sequentially", what, item, t);
+        ForkJoinPool pool = pool();
+        int size = items.size();
+        int step = Math.max(1, size / 100_000);
+        AtomicInteger next = new AtomicInteger();
+        // Not a parallel stream of the items: it hands out ranges, and one thread would get all the long ones at the start of a sorted list.
+        pool.submit(() -> IntStream.range(0, Math.min(size, pool.getParallelism())).parallel().forEach(worker -> {
+            for (int from = next.getAndAdd(step); from < size; from = next.getAndAdd(step)) {
+                for (T item : items.subList(from, Math.min(size, from + step))) {
+                    try {
+                        action.accept(item);
+                    } catch (Throwable t) {
+                        failed.add(item);
+                        LOGGER.warn("{} failed on a worker thread for {}; it will be redone sequentially", what, item, t);
+                    }
+                }
             }
         })).join();
         return new ArrayList<>(failed);

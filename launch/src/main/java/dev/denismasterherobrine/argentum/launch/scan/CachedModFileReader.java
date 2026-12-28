@@ -16,9 +16,10 @@ import net.neoforged.neoforgespi.locating.IModFileReader;
 import net.neoforged.neoforgespi.locating.ModFileDiscoveryAttributes;
 import org.jetbrains.annotations.Nullable;
 
-public final class ArgentumModFileReader implements IModFileReader {
-    @Override
-    public @Nullable IModFile read(JarContents jar, ModFileDiscoveryAttributes attributes) {
+public final class CachedModFileReader {
+    private CachedModFileReader() {}
+
+    public static @Nullable IModFile read(IModFileReader self, JarContents jar, ModFileDiscoveryAttributes attributes) {
         LaunchConfig config = LaunchConfig.get();
         var fileSystem = dev.denismasterherobrine.argentum.launch.discovery.LockFreeJarContents.fileSystemOf(jar);
         if (fileSystem != null) {
@@ -52,7 +53,7 @@ public final class ArgentumModFileReader implements IModFileReader {
         } catch (IllegalArgumentException e) {
             return null;
         }
-        ModFileDiscoveryAttributes attrs = attributes.withReader(this);
+        ModFileDiscoveryAttributes attrs = attributes.withReader(self);
         CachedModFile mod;
         if (jar.findFile(JarModsDotTomlModFileReader.MODS_TOML).isPresent()) {
             ModJarMetadata metadata = new ModJarMetadata(jar);
@@ -80,7 +81,7 @@ public final class ArgentumModFileReader implements IModFileReader {
     private static void precomputeDescriptor(SecureJar jar) {
         java.util.concurrent.ThreadPoolExecutor pool = descriptorPool;
         if (pool == null) {
-            synchronized (ArgentumModFileReader.class) {
+            synchronized (CachedModFileReader.class) {
                 pool = descriptorPool;
                 if (pool == null) {
                     int threads = Math.max(2, Math.min(8, Runtime.getRuntime().availableProcessors() / 2));
@@ -103,15 +104,5 @@ public final class ArgentumModFileReader implements IModFileReader {
                 // FML computes it again when it needs it, and reports the problem then
             }
         });
-    }
-
-    @Override
-    public int getPriority() {
-        return HIGHEST_SYSTEM_PRIORITY;
-    }
-
-    @Override
-    public String toString() {
-        return "argentum cached mod file reader";
     }
 }

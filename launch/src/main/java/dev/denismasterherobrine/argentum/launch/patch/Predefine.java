@@ -1,7 +1,5 @@
 package dev.denismasterherobrine.argentum.launch.patch;
 
-import cpw.mods.modlauncher.Launcher;
-import cpw.mods.modlauncher.api.IModuleLayerManager;
 import dev.denismasterherobrine.argentum.launch.Internals;
 import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
@@ -10,10 +8,10 @@ import java.lang.invoke.MethodType;
 import java.util.function.UnaryOperator;
 import org.slf4j.Logger;
 
-final class Predefine {
+public final class Predefine {
     private Predefine() {}
 
-    static boolean define(ClassLoader loader, Module module, String target, String anchorName, UnaryOperator<byte[]> patcher, Logger log, String what)
+    public static boolean define(ClassLoader loader, Module module, String target, String anchorName, UnaryOperator<byte[]> patcher, Logger log, String what)
             throws Throwable {
         MethodHandles.Lookup trusted = Internals.lookup();
         MethodHandle findLoaded = trusted.findVirtual(ClassLoader.class, "findLoadedClass", MethodType.methodType(Class.class, String.class));
@@ -46,19 +44,6 @@ final class Predefine {
             Class<?> ignored = (Class<?>) define.invoke(loader, target, patched, 0, patched.length, anchor.getProtectionDomain());
         }
         return true;
-    }
-
-    static Module serviceModule(String packageName) {
-        ModuleLayer layer = Launcher.INSTANCE.findLayerManager().flatMap(m -> m.getLayer(IModuleLayerManager.Layer.SERVICE)).orElse(null);
-        if (layer == null) {
-            return null;
-        }
-        for (Module m : layer.modules()) {
-            if (m.getPackages().contains(packageName)) {
-                return m;
-            }
-        }
-        return null;
     }
 
     static void makeReadable(Module from) throws Throwable {

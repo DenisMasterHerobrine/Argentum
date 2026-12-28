@@ -53,6 +53,11 @@ public final class Internals {
         return getter.invoke(owner);
     }
 
+    // By name only, for fields whose type is not the same in every version of a library.
+    public static MethodHandle getter(Class<?> owner, String name) throws ReflectiveOperationException {
+        return lookup().unreflectGetter(owner.getDeclaredField(name));
+    }
+
     // VarHandle on purpose: findStaticSetter trips anti-virus signatures for CVE-2013-2423.
     public static void setStatic(Class<?> owner, String name, Class<?> type, Object value) throws Throwable {
         lookup().findStaticVarHandle(owner, name, type).setVolatile(value);
@@ -76,6 +81,18 @@ public final class Internals {
     public static Object allocateInstance(Class<?> type) throws Throwable {
         UnsafeAccess u = UnsafeAccess.get();
         return u.allocateInstance.invoke(u.unsafe, type);
+    }
+
+    // The array behind a list, to put another object in the place of one of its elements.
+    public static Object[] slotsOf(java.util.List<?> list) throws Throwable {
+        Class<?> c = list.getClass();
+        if (c.getName().equals("java.util.ImmutableCollections$ListN")) {
+            return (Object[]) lookup().findGetter(c, "elements", Object[].class).invoke(list);
+        }
+        if (c == java.util.ArrayList.class) {
+            return (Object[]) lookup().findGetter(c, "elementData", Object[].class).invoke(list);
+        }
+        throw new IllegalStateException("the list is a " + c.getName());
     }
 
     private static volatile MethodHandle invokeCleaner;

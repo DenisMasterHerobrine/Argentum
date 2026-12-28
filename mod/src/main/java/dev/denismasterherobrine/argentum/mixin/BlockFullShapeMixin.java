@@ -9,9 +9,10 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 import org.spongepowered.asm.mixin.Mixin;
 import org.spongepowered.asm.mixin.injection.At;
 
-@Mixin(Block.class)
+// Above every mod that replaces the method: at an equal priority Mixin crashes the game, whatever `require` says.
+@Mixin(value = Block.class, priority = 10000)
 public abstract class BlockFullShapeMixin {
-    @WrapOperation(method = "isShapeFullBlock", at = @At(value = "INVOKE", target = "Lcom/google/common/cache/LoadingCache;getUnchecked(Ljava/lang/Object;)Ljava/lang/Object;"))
+    @WrapOperation(method = "isShapeFullBlock", require = 0, at = @At(value = "INVOKE", target = "Lcom/google/common/cache/LoadingCache;getUnchecked(Ljava/lang/Object;)Ljava/lang/Object;"))
     @SuppressWarnings("unchecked")
     private static Object argentum$lockFreeOnWorkers(LoadingCache<Object, Object> cache, Object shape, Operation<Object> original) {
         if (!FullBlockShapes.onWorker()) {

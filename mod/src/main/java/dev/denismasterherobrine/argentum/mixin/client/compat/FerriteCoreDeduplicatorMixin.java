@@ -1,5 +1,7 @@
 package dev.denismasterherobrine.argentum.mixin.client.compat;
 
+//? if >1.21.1
+/*import com.llamalad7.mixinextras.injector.ModifyReturnValue;*/
 import com.mojang.datafixers.util.Unit;
 import dev.denismasterherobrine.argentum.mixin.client.BakedQuadAccessor;
 import java.util.Arrays;
@@ -43,12 +45,20 @@ public abstract class FerriteCoreDeduplicatorMixin {
         }
     }
 
+    //? if >1.21.1 {
+    /*@ModifyReturnValue(method = "createReloadListener", at = @At("RETURN"), remap = false)
+    private static PreparableReloadListener argentum$resetQuadCache(PreparableReloadListener listener) {
+        return (barrier, manager, backgroundExecutor, gameExecutor) -> listener.reload(barrier, manager, backgroundExecutor, gameExecutor)
+                .thenRunAsync(() -> argentum$quads = new ConcurrentHashMap<>(ARGENTUM_INITIAL_CAPACITY), gameExecutor);
+    }
+    *///?} else {
     @Inject(method = "registerReloadListener", at = @At("TAIL"), remap = false)
     private static void argentum$registerQuadCacheReset(CallbackInfo ci) {
         ((ReloadableResourceManager) Minecraft.getInstance().getResourceManager()).registerReloadListener(
                 (PreparableReloadListener) (barrier, manager, preparationsProfiler, reloadProfiler, backgroundExecutor, gameExecutor) ->
                         barrier.wait(Unit.INSTANCE).thenRunAsync(() -> argentum$quads = new ConcurrentHashMap<>(ARGENTUM_INITIAL_CAPACITY), gameExecutor));
     }
+    //?}
 
     private static final class VertexKey {
         private final int[] data;

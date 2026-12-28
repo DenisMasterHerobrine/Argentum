@@ -1,8 +1,8 @@
 package dev.denismasterherobrine.argentum.launch.gate;
 
-import cpw.mods.modlauncher.serviceapi.ILaunchPluginService.ITransformerLoader;
 import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.lang.invoke.MethodHandle;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -19,17 +19,25 @@ import org.objectweb.asm.tree.AnnotationNode;
 import org.objectweb.asm.tree.ClassNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.MixinEnvironment.Option;
+import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.Mixins;
 import org.spongepowered.asm.mixin.extensibility.IMixinConfig;
 import org.spongepowered.asm.mixin.transformer.Config;
 import org.spongepowered.asm.transformers.MixinClassReader;
 
-final class MixinPrefetch {
+public final class MixinPrefetch {
+    // The bytes of a class as they are before Mixin sees them.
+    public interface ClassSource {
+        byte[] buildTransformedClassNodeFor(String className) throws ClassNotFoundException;
+    }
+
     private static final Logger LOG = LoggerFactory.getLogger("argentum/gate");
     private static final String MIXIN_DESC = "Lorg/spongepowered/asm/mixin/Mixin;";
     private static final long BUDGET_BYTES = 16L << 20;
+    // How Mixin reads a class when it does not say; before it could say, always with expanded frames.
+    public static final boolean SAYS_HOW = saysHow();
+    private static final int PLAIN = SAYS_HOW ? 0 : org.objectweb.asm.ClassReader.EXPAND_FRAMES;
     private static final int NEW = 0, RUNNING = 1, DONE = 2, CLAIMED = 3;
 
     private static final class Entry {
@@ -47,7 +55,7 @@ final class MixinPrefetch {
         }
     }
 
-    private final ITransformerLoader loader;
+    private final ClassSource loader;
     private final boolean verify;
     private final ConcurrentHashMap<String, Entry> entries = new ConcurrentHashMap<>();
     private final ExecutorService pool;
@@ -65,7 +73,7 @@ final class MixinPrefetch {
     private final AtomicLong workerNanos = new AtomicLong();
     private final long startNanos = System.nanoTime();
 
-    private MixinPrefetch(ITransformerLoader loader, boolean verify, int threads) {
+    private MixinPrefetch(ClassSource loader, boolean verify, int threads) {
         this.loader = loader;
         this.verify = verify;
         ClassLoader gameLoader = Thread.currentThread().getContextClassLoader();
@@ -84,11 +92,11 @@ final class MixinPrefetch {
         }
     }
 
-    static boolean onWorker() {
+    public static boolean onWorker() {
         return Thread.currentThread() instanceof Worker;
     }
 
-    static MixinPrefetch start(ITransformerLoader loader, boolean verify) {
+    public static MixinPrefetch start(ClassSource loader, boolean verify) {
         try {
             List<Mixin> mixins = registeredMixins();
             if (mixins.isEmpty()) {
@@ -135,7 +143,7 @@ final class MixinPrefetch {
                 prefix += ".";
             }
             MixinEnvironment env = config.getEnvironment();
-            int flags = env != null && env.getOption(Option.CLASSREADER_EXPAND_FRAMES) ? org.objectweb.asm.ClassReader.EXPAND_FRAMES : 0;
+            int flags = env != null && expandsFrames(env) ? org.objectweb.asm.ClassReader.EXPAND_FRAMES : 0;
             MixinEnvironment.Side side = env != null ? env.getSide() : MixinEnvironment.Side.UNKNOWN;
             List<List<?>> lists = new ArrayList<>();
             lists.add((List<?>) common.invoke(config));
@@ -152,6 +160,14 @@ final class MixinPrefetch {
             }
         }
         return out;
+    }
+
+    private static boolean expandsFrames(MixinEnvironment env) {
+        try {
+            return env.getOption(Option.CLASSREADER_EXPAND_FRAMES);
+        } catch (NoSuchFieldError e) {
+            return true; // Mixin 0.8.5 has no such option: it always does
+        }
     }
 
     private void submit(String internalName, int flags, boolean mixin) {
@@ -182,13 +198,13 @@ final class MixinPrefetch {
         }
         if (entry.mixin && entry.node != null) {
             for (String target : targets(entry.node)) {
-                Entry t = new Entry(target, 0, false);
+                Entry t = new Entry(target, PLAIN, false);
                 if (!closed && entries.putIfAbsent(target, t) == null) {
                     runOnWorker(t);
                 }
             }
             for (String inner : innerClasses(entry.node)) {
-                submit(inner, 0, false);
+                submit(inner, PLAIN, false);
             }
         }
     }
@@ -196,11 +212,7 @@ final class MixinPrefetch {
     private static final boolean DEDICATED_SERVER = isDedicatedServer();
 
     private static boolean isDedicatedServer() {
-        try {
-            return net.neoforged.fml.loading.FMLLoader.getDist().isDedicatedServer();
-        } catch (Throwable t) {
-            return false;
-        }
+        return LoaderBackend.get().dedicatedServer();
     }
 
     private static boolean refusedByDistCleaner(String internalName) {
@@ -319,7 +331,21 @@ final class MixinPrefetch {
         }
     }
 
-    ClassNode take(String name, int flags) {
+    private static boolean saysHow() {
+        try {
+            org.spongepowered.asm.service.IClassBytecodeProvider.class.getMethod("getClassNode", String.class, boolean.class, int.class);
+            return true;
+        } catch (NoSuchMethodException e) {
+            return false;
+        }
+    }
+
+    // For a Mixin that does not say how it reads.
+    public ClassNode take(String name) {
+        return take(name, PLAIN);
+    }
+
+    public ClassNode take(String name, int flags) {
         if (closed) {
             return null;
         }
@@ -334,10 +360,10 @@ final class MixinPrefetch {
             fetch(entry, false);
             if (entry.mixin && entry.node != null) {
                 for (String target : targets(entry.node)) {
-                    submit(target, 0, false);
+                    submit(target, PLAIN, false);
                 }
                 for (String inner : innerClasses(entry.node)) {
-                    submit(inner, 0, false);
+                    submit(inner, PLAIN, false);
                 }
             }
         } else if (state != DONE && entry.state.get() != DONE) {
@@ -376,9 +402,9 @@ final class MixinPrefetch {
 
     private MethodHandle processorGetter, configsGetter, pendingGetter;
 
-    boolean prepared() {
+    public boolean prepared() {
         try {
-            Object transformer = MixinEnvironment.getCurrentEnvironment().getActiveTransformer();
+            Object transformer = MixinWrappers.unwrapped(MixinEnvironment.getCurrentEnvironment().getActiveTransformer());
             if (transformer == null) {
                 return false;
             }
@@ -397,7 +423,7 @@ final class MixinPrefetch {
         }
     }
 
-    void finish() {
+    public void finish() {
         if (closed) {
             return;
         }

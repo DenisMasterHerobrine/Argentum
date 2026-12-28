@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.argentum.launch.patch;
 
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.lang.reflect.Field;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
@@ -45,9 +46,11 @@ public final class MixinMetadataPatch {
         if (!LaunchConfig.get().feature("parallel_mixin_metadata")) {
             return;
         }
-        predefine(CONFIG, "org.spongepowered.asm.mixin.transformer.Config", MixinMetadataPatch::patchConfig, "config parsing (configs can be parsed ahead)");
-        predefine(REFERENCE_MAPPER, "org.spongepowered.asm.mixin.refmap.IReferenceMapper", MixinMetadataPatch::patchRefmap,
-                "refmap parsing (refmaps can be parsed ahead)");
+        if (LoaderBackend.get().readsMixinsAhead()) {
+            predefine(CONFIG, "org.spongepowered.asm.mixin.transformer.Config", MixinMetadataPatch::patchConfig, "config parsing (configs can be parsed ahead)");
+            predefine(REFERENCE_MAPPER, "org.spongepowered.asm.mixin.refmap.IReferenceMapper", MixinMetadataPatch::patchRefmap,
+                    "refmap parsing (refmaps can be parsed ahead)");
+        }
         predefine(CLASS_INFO, "org.spongepowered.asm.mixin.transformer.Config", MixinMetadataPatch::patchClassInfo,
                 "class metadata (can be made ahead)");
         predefine("org.spongepowered.asm.mixin.transformer.ClassInfo$Member", "org.spongepowered.asm.mixin.transformer.Config",

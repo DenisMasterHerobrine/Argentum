@@ -19,7 +19,10 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Redirect;
 
 @Pseudo
-@Mixin(targets = "org.embeddedt.modernfix.neoforge.dynresources.ModelBakeEventHelper", remap = false)
+@Mixin(targets = {
+        "org.embeddedt.modernfix.neoforge.dynresources.ModelBakeEventHelper",
+        "org.embeddedt.modernfix.forge.dynresources.ModelBakeEventHelper_NeoForge" // since 5.29
+}, remap = false)
 public abstract class ModernFixBakeHelperMixin {
     @Shadow(remap = false)
     @Final

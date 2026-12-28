@@ -1,8 +1,10 @@
 package dev.denismasterherobrine.argentum.launch.cache;
 
 import dev.denismasterherobrine.argentum.launch.Internals;
+import dev.denismasterherobrine.argentum.launch.gate.MixinWrappers;
 import dev.denismasterherobrine.argentum.launch.index.ClassHierarchy;
 import dev.denismasterherobrine.argentum.launch.index.ClassIndex;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
@@ -24,10 +26,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.MixinEnvironment;
 import org.spongepowered.asm.mixin.Mixins;
-import org.spongepowered.asm.service.MixinService;
-import org.spongepowered.asm.service.modlauncher.MixinServiceModLauncher;
+import org.spongepowered.asm.mixin.transformer.ext.IExtension;
 
-final class MixinCacheSupport {
+public final class MixinCacheSupport {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/cache");
     private static final String MIXIN_MERGED = "Lorg/spongepowered/asm/mixin/transformer/meta/MixinMerged;";
     private static final Set<String> KNOWN_EXTENSIONS = Set.of(
@@ -49,9 +50,14 @@ final class MixinCacheSupport {
             "KubeJsServerExtension", c -> c.equals("dev/latvian/mods/kubejs/web/KJSHTTPServer"),
             "GeckoKeyframeExtension", c -> c.startsWith("software/bernie/geckolib/") && c.endsWith("/Keyframe"),
             "AzureKeyframeExtension", c -> c.startsWith("mod/azure/azurelib") && (c.endsWith("/Keyframe") || c.endsWith("/AzKeyframe")));
+    // Extensions that only look at mixins into the classes of their own mod.
+    private static final Map<String, java.util.function.Predicate<String>> OWN_CLASSES_EXTENSIONS = Map.of(
+            "org.embeddedt.embeddium_integrity.MixinTaintDetector", c -> c.startsWith("me/jellysquid/mods/sodium") || c.startsWith("org/embeddedt/embeddium"));
+    private static final String FABRIC_ASM_EXTENSION = "com.chocohead.mm.Extension";
     private static final Set<String> OWN_PLUGIN_QUEUE_EXTENSIONS = Set.of(
             "dev.denismasterherobrine.generatoraccelerator2.compat.LateInspection");
     private volatile List<java.util.function.Predicate<String>> extensionExcludes = List.of();
+    private volatile List<IExtension> observers = List.of();
     private volatile long extensionKey;
     private volatile boolean constraintsActive;
     private volatile long modListKey;
@@ -60,8 +66,8 @@ final class MixinCacheSupport {
         long k = modListKey;
         if (k == 0) {
             TreeSet<String> mods = new TreeSet<>();
-            for (var mod : net.neoforged.fml.loading.FMLLoader.getLoadingModList().getMods()) {
-                mods.add(mod.getModId() + '@' + mod.getVersion());
+            for (var mod : LoaderBackend.get().mods()) {
+                mods.add(mod.id() + '@' + mod.version());
             }
             k = 0x3C6EF372FE94F82BL;
             for (String mod : mods) {
@@ -104,7 +110,13 @@ final class MixinCacheSupport {
         mixinMapping = l.findGetter(config, "mixinMapping", Map.class);
         nestHostCoprocessor = l.findGetter(transformer, "nestHostCoprocessor", nestHost);
         nestHostMembers = l.findGetter(nestHost, "nestHosts", Map.class);
-        couldTransformClass = l.findVirtual(processor, "couldTransformClass", MethodType.methodType(boolean.class, MixinEnvironment.class, String.class));
+        MethodHandle could = null;
+        try {
+            could = l.findVirtual(processor, "couldTransformClass", MethodType.methodType(boolean.class, MixinEnvironment.class, String.class));
+        } catch (NoSuchMethodException e) {
+            // Not in every version: classes loaded while Mixin prepares are not kept then.
+        }
+        couldTransformClass = could;
         classInfoMethods = l.findVirtual(classInfo, "getMethods", MethodType.methodType(Set.class));
         classInfoFindMethod = l.findVirtual(classInfo, "findMethod", MethodType.methodType(classInfoMethod, String.class, String.class, int.class));
         methodOriginalName = l.findVirtual(classInfoMethod, "getOriginalName", MethodType.methodType(String.class));
@@ -159,7 +171,7 @@ final class MixinCacheSupport {
     }
 
     private Object processor() throws Throwable {
-        Object t = MixinEnvironment.getCurrentEnvironment().getActiveTransformer();
+        Object t = MixinWrappers.unwrapped(MixinEnvironment.getCurrentEnvironment().getActiveTransformer());
         if (t == null || t.getClass() != transformerClass) {
             return null;
         }
@@ -203,24 +215,19 @@ final class MixinCacheSupport {
                 return false;
             }
             activeCount = activeExtensionCount();
-            Object svc = MixinService.getService();
-            if (svc instanceof MixinServiceModLauncher ml) {
-                MethodHandles.Lookup l = Internals.lookup();
-                Object handler = l.findVirtual(MixinServiceModLauncher.class, "getTransformationHandler",
-                        MethodType.methodType(org.spongepowered.asm.service.modlauncher.MixinTransformationHandler.class)).invoke(ml);
-                Object transformer = l.findGetter(org.spongepowered.asm.service.modlauncher.MixinTransformationHandler.class, "transformer",
-                        Class.forName("org.spongepowered.asm.mixin.transformer.IMixinTransformer", false, MixinEnvironment.class.getClassLoader())).invoke(handler);
-                if (transformer != null && transformer.getClass() != transformerClass) {
-                    blockingExtension = "wrapped transformer " + transformer.getClass().getName();
-                    extensionsKnown = false;
-                    LOG.info("Class cache keeps no classes that mixins change: Mixin's transformer is wrapped by {}", transformer.getClass().getName());
-                    return false;
-                }
+            Object transformer = LoaderBackend.get().mixinTransformer();
+            Set<String> wrapperTargets = MixinWrappers.interfaces(transformer);
+            if (wrapperTargets == null) {
+                blockingExtension = "wrapped transformer " + transformer.getClass().getName();
+                extensionsKnown = false;
+                LOG.info("Class cache keeps no classes that mixins change: Mixin's transformer is wrapped by {}", transformer.getClass().getName());
+                return false;
             }
             List<?> active = (List<?>) activeExtensionsGetter.invoke(extensionsGetter.invoke(p));
             List<String> unknown = new ArrayList<>();
             List<java.util.function.Predicate<String>> excludes = new ArrayList<>();
             List<String> names = new ArrayList<>();
+            List<IExtension> looking = new ArrayList<>();
             boolean constraints = false;
             for (Object ext : active) {
                 Class<?> type = ext.getClass();
@@ -231,14 +238,34 @@ final class MixinCacheSupport {
                 boolean isConstraints = name.contains("mixinconstraints") && simple.equals("ConstraintsMixinExtension");
                 boolean silicium = name.startsWith("dev.denismasterherobrine.silicium.") && SILICIUM_EXTENSIONS.containsKey(simple)
                         && siliciumVersionKnown();
-                if (!KNOWN_EXTENSIONS.contains(name) && !mixinExtras && !mixinSquared && !isConstraints && !silicium
+                java.util.function.Predicate<String> classOnly = classOnly(ext);
+                if (classOnly != null) {
+                    excludes.add(classOnly.negate());
+                    names.add(name + "@" + extensionIdentity(type, name));
+                    continue;
+                }
+                java.util.function.Predicate<String> replaced = name.equals(FABRIC_ASM_EXTENSION) ? replacedByFabricAsm(ext, type) : null;
+                if (replaced != null) {
+                    excludes.add(replaced);
+                    names.add(name + "@" + extensionIdentity(type, name));
+                    continue;
+                }
+                if (!KNOWN_EXTENSIONS.contains(name) && !mixinExtras && !mixinSquared && !isConstraints && !silicium && !OWN_CLASSES_EXTENSIONS.containsKey(name)
                         && !OWN_PLUGIN_QUEUE_EXTENSIONS.contains(name)) {
-                    unknown.add(name);
+                    if (ext instanceof IExtension extension && onlyLooks(type)) {
+                        looking.add(extension);
+                        names.add(name + "@" + extensionIdentity(type, name));
+                    } else {
+                        unknown.add(name);
+                    }
                     continue;
                 }
                 constraints |= isConstraints;
                 if (silicium) {
                     excludes.add(SILICIUM_EXTENSIONS.get(simple));
+                }
+                if (OWN_CLASSES_EXTENSIONS.containsKey(name)) {
+                    excludes.add(OWN_CLASSES_EXTENSIONS.get(name));
                 }
                 names.add(name.startsWith("org.spongepowered.") ? name : name + "@" + extensionIdentity(type, name));
             }
@@ -257,12 +284,72 @@ final class MixinCacheSupport {
             constraintsActive = constraints;
             extensionKey = k == 0 ? 1 : k;
             LOG.debug("Class cache: Mixin extensions keyed {} -> {}", names, Long.toHexString(extensionKey));
+            if (!wrapperTargets.isEmpty()) {
+                excludes.add(c -> ClassHierarchy.mayImplement(c, wrapperTargets));
+            }
+            if (!looking.isEmpty()) {
+                LOG.debug("Class cache: Mixin extensions {} only look at finished classes; they are shown those from the cache as well", looking);
+            }
+            observers = List.copyOf(looking);
             extensionExcludes = List.copyOf(excludes);
             extensionsKnown = true;
             return true;
         } catch (Throwable t) {
             LOG.info("Class cache keeps no classes that mixins change: Mixin's extensions could not be inspected ({})", t.toString());
             extensionsKnown = false;
+            return false;
+        }
+    }
+
+    // An extension that says so itself, for each class: does it do nothing but change that class, from the class and its mixins alone? Null if it cannot be asked.
+    private static java.util.function.Predicate<String> classOnly(Object extension) {
+        MethodHandle ask = classOnly(extension, String.class);
+        return ask == null ? null : name -> {
+            try {
+                return (boolean) ask.invoke(name);
+            } catch (Throwable t) {
+                return false;
+            }
+        };
+    }
+
+    private static MethodHandle classOnly(Object owner, Class<?>... asked) {
+        try {
+            java.lang.reflect.Method m = owner.getClass().getMethod("argentumClassOnly", asked);
+            return m.getReturnType() != boolean.class || java.lang.reflect.Modifier.isStatic(m.getModifiers()) ? null : Internals.lookup().unreflect(m).bindTo(owner);
+        } catch (NoSuchMethodException e) {
+            return null;
+        } catch (Throwable t) {
+            LOG.info("Class cache: {} could not be asked which classes it only changes ({})", owner.getClass().getName(), t.toString());
+            return null;
+        }
+    }
+
+    // Whether an extension does nothing before and after mixins are applied: then all it gets is the finished class.
+    private static boolean onlyLooks(Class<?> extension) {
+        if (extension.getSuperclass() != Object.class) {
+            return false;
+        }
+        String file = extension.getName().substring(extension.getName().lastIndexOf('.') + 1) + ".class";
+        try (InputStream in = extension.getResourceAsStream(file)) {
+            if (in == null) {
+                return false;
+            }
+            ClassNode node = new ClassNode();
+            new ClassReader(in.readAllBytes()).accept(node, ClassReader.SKIP_DEBUG | ClassReader.SKIP_FRAMES);
+            int empty = 0;
+            for (MethodNode m : node.methods) {
+                if ((m.name.equals("preApply") || m.name.equals("postApply")) && m.desc.equals("(Lorg/spongepowered/asm/mixin/transformer/ext/ITargetClassContext;)V")) {
+                    for (AbstractInsnNode insn : m.instructions) {
+                        if (insn.getOpcode() >= 0 && insn.getOpcode() != Opcodes.RETURN) {
+                            return false;
+                        }
+                    }
+                    empty++;
+                }
+            }
+            return empty == 2;
+        } catch (Exception e) {
             return false;
         }
     }
@@ -282,7 +369,7 @@ final class MixinCacheSupport {
                 // fall back to the jar
             }
         }
-        return ClassCache.Fingerprints.codeSource(type);
+        return Fingerprints.codeSource(type);
     }
 
     private volatile int activeCount = -1;
@@ -336,7 +423,7 @@ final class MixinCacheSupport {
                 continue;
             }
             String prefix = r.substring(0, r.indexOf(LOCAL_REF_PACKAGE));
-            MethodHandle generator = localRefGenerators.computeIfAbsent(prefix, MixinCacheSupport::findLocalRefGenerator);
+            MethodHandle generator = once(localRefGenerators, prefix, MixinCacheSupport::findLocalRefGenerator);
             if (generator == NO_GENERATOR) {
                 return false;
             }
@@ -396,7 +483,7 @@ final class MixinCacheSupport {
     private final Map<String, MethodHandle> mixinExtrasServices = new ConcurrentHashMap<>();
 
     private boolean mixinExtrasReady(String prefix) {
-        MethodHandle getInstance = mixinExtrasServices.computeIfAbsent(prefix, MixinCacheSupport::findMixinExtrasService);
+        MethodHandle getInstance = once(mixinExtrasServices, prefix, MixinCacheSupport::findMixinExtrasService);
         if (getInstance == NO_GENERATOR) {
             return true;
         }
@@ -441,6 +528,22 @@ final class MixinCacheSupport {
         }
     }
 
+    // Fabric-ASM changes the classes in its table, which mods may still add to; of all others only what follows from the class itself.
+    private static java.util.function.Predicate<String> replacedByFabricAsm(Object extension, Class<?> type) {
+        try {
+            for (java.lang.reflect.Field f : type.getDeclaredFields()) {
+                if (!f.getName().equals("mixinPackage") && !f.getName().equals("classReplacers")) {
+                    return null;
+                }
+            }
+            Map<?, ?> table = (Map<?, ?>) Internals.getField(extension, type, "classReplacers", Map.class);
+            return table == null ? null : table::containsKey;
+        } catch (Throwable t) {
+            LOG.debug("Fabric-ASM's extension is another than the known one", t);
+            return null;
+        }
+    }
+
     boolean extensionExcludes(String internalName) {
         for (java.util.function.Predicate<String> p : extensionExcludes) {
             if (p.test(internalName)) {
@@ -452,8 +555,8 @@ final class MixinCacheSupport {
 
     private static boolean siliciumVersionKnown() {
         try {
-            var file = net.neoforged.fml.loading.FMLLoader.getLoadingModList().getModFileById("silicium");
-            return file != null && file.versionString().startsWith("1.3.");
+            String version = LoaderBackend.get().modVersion("silicium");
+            return version != null && version.startsWith("1.3.");
         } catch (Throwable t) {
             return false;
         }
@@ -467,8 +570,16 @@ final class MixinCacheSupport {
             MethodHandles.Lookup l = Internals.lookup();
             if (extension.getSimpleName().equals("ExtensionCancelApplication")) {
                 Class<?> registrar = Class.forName(root + ".canceller.MixinCancellerRegistrar", false, cl);
-                cancellerShouldCancel = l.findStatic(registrar, "shouldCancel",
-                        MethodType.methodType(boolean.class, List.class, String.class, java.util.function.Consumer.class));
+                MethodHandle shouldCancel;
+                try {
+                    shouldCancel = l.findStatic(registrar, "shouldCancel",
+                            MethodType.methodType(boolean.class, List.class, String.class, java.util.function.Consumer.class));
+                } catch (NoSuchMethodException e) {
+                    // MixinSquared 0.1 does not say who cancels.
+                    shouldCancel = MethodHandles.dropArguments(
+                            l.findStatic(registrar, "shouldCancel", MethodType.methodType(boolean.class, List.class, String.class)), 2, java.util.function.Consumer.class);
+                }
+                cancellerShouldCancel = shouldCancel;
             } else {
                 Class<?> registrar = Class.forName(root + ".adjuster.MixinAnnotationAdjusterRegistrar", false, cl);
                 adjusters = (Set<?>) l.findStaticGetter(registrar, "adjusters", Set.class).invoke();
@@ -491,7 +602,7 @@ final class MixinCacheSupport {
             // Sorted: iteration order varies between launches.
             TreeSet<String> adjusterClasses = new TreeSet<>();
             for (Object a : List.copyOf(registered)) {
-                adjusterClasses.add(a.getClass().getName() + "@" + ClassCache.Fingerprints.codeSource(a.getClass()));
+                adjusterClasses.add(a.getClass().getName() + "@" + Fingerprints.codeSource(a.getClass()));
             }
             for (String a : adjusterClasses) {
                 k = ClassBytes.mixStrong(k, a);
@@ -512,7 +623,7 @@ final class MixinCacheSupport {
     private final Map<String, Long> supertypeKeys = new ConcurrentHashMap<>();
 
     private Targets targets() throws Throwable {
-        Object transformer = MixinEnvironment.getCurrentEnvironment().getActiveTransformer();
+        Object transformer = MixinWrappers.unwrapped(MixinEnvironment.getCurrentEnvironment().getActiveTransformer());
         if (transformer == null || transformer.getClass() != transformerClass) {
             return null;
         }
@@ -558,6 +669,9 @@ final class MixinCacheSupport {
     }
 
     boolean passesUntouched(String dotted) {
+        if (couldTransformClass == null) {
+            return false;
+        }
         Object lock = null;
         int depth = 0;
         try {
@@ -716,7 +830,7 @@ final class MixinCacheSupport {
             int slash = internal.lastIndexOf('/');
             long jar = slash < 0 ? 0 : ClassIndex.packageJar(internal.substring(0, slash));
             if (jar == 0 && slash > 0) {
-                jar = ClassCache.Fingerprints.packageModule(internal.substring(0, slash));
+                jar = Fingerprints.packageModule(internal.substring(0, slash));
             }
             if (jar == 0) {
                 ZERO_REASON.set("unknown jar of mixin package " + (slash < 0 ? name : internal.substring(0, slash)));
@@ -759,13 +873,28 @@ final class MixinCacheSupport {
         if (plugin == null) {
             return true;
         }
+        MethodHandle classOnly = once(classOnlyPlugins, plugin.getClass(), c -> java.util.Optional.ofNullable(classOnly(plugin, String.class, String.class))).orElse(null);
+        if (classOnly != null) {
+            return (boolean) classOnly.invoke(mixinName, target);
+        }
         if (plugin.getClass().getName().equals(SILICIUM_PLUGIN)) {
-            return siliciumPluginKnown.computeIfAbsent(plugin.getClass(), MixinCacheSupport::siliciumPluginKnown) && siliciumPluginIdle(mixinName, target);
+            return once(siliciumPluginKnown, plugin.getClass(), MixinCacheSupport::siliciumPluginKnown) && siliciumPluginIdle(mixinName, target);
         }
         if (recorder(plugin) != null) {
             return true;
         }
-        return pluginEmpty.computeIfAbsent(plugin.getClass(), MixinCacheSupport::emptyApplyHooks);
+        return once(pluginEmpty, plugin.getClass(), MixinCacheSupport::emptyApplyHooks);
+    }
+
+    // Not computeIfAbsent: working these out can load classes, and the thread that is loading one of them may be waiting for the same map.
+    private static <K, V> V once(Map<K, V> known, K key, java.util.function.Function<K, V> make) {
+        V value = known.get(key);
+        if (value == null) {
+            value = make.apply(key);
+            V before = known.putIfAbsent(key, value);
+            return before != null ? before : value;
+        }
+        return value;
     }
 
     static final class Recorder {
@@ -796,7 +925,7 @@ final class MixinCacheSupport {
     private final Map<Object, Recorder> recorderByTarget = new java.util.IdentityHashMap<>();
 
     private Recorder recorder(Object plugin) {
-        Recorder r = recorderByPlugin.computeIfAbsent(plugin.getClass(), c -> findRecorder(plugin));
+        Recorder r = once(recorderByPlugin, plugin.getClass(), c -> findRecorder(plugin));
         return r == NO_RECORDER ? null : r;
     }
 
@@ -816,21 +945,20 @@ final class MixinCacheSupport {
             if (target == null) {
                 return NO_RECORDER;
             }
+            Class<?> c = target.getClass();
+            long key = (long) l.findVirtual(c, "key", MethodType.methodType(long.class)).invoke(target);
+            MethodHandle record = l.findVirtual(c, "record", MethodType.methodType(byte[].class, String.class));
+            MethodHandle replay = l.findVirtual(c, "replay", MethodType.methodType(boolean.class, String.class, byte[].class));
+            Recorder r = new Recorder(c.getName(), ClassBytes.mix(ClassBytes.mixStrong(key, c.getName()), Fingerprints.codeSource(c)),
+                    target, record, replay);
             synchronized (recorderByTarget) {
-                Recorder known = recorderByTarget.get(target);
+                Recorder known = recorderByTarget.putIfAbsent(target, r);
                 if (known != null) {
                     return known;
                 }
-                Class<?> c = target.getClass();
-                long key = (long) l.findVirtual(c, "key", MethodType.methodType(long.class)).invoke(target);
-                MethodHandle record = l.findVirtual(c, "record", MethodType.methodType(byte[].class, String.class));
-                MethodHandle replay = l.findVirtual(c, "replay", MethodType.methodType(boolean.class, String.class, byte[].class));
-                Recorder r = new Recorder(c.getName(), ClassBytes.mix(ClassBytes.mixStrong(key, c.getName()), ClassCache.Fingerprints.codeSource(c)),
-                        target, record, replay);
-                recorderByTarget.put(target, r);
-                LOG.info("Class cache: config plugin {} records what it finds ({}); the targets of its mixins are kept", plugin.getClass().getName(), c.getName());
-                return r;
             }
+            LOG.info("Class cache: config plugin {} records what it finds ({}); the targets of its mixins are kept", plugin.getClass().getName(), c.getName());
+            return r;
         } catch (Throwable t) {
             LOG.info("Class cache: config plugin {} offers a recorder that does not work ({}); the targets of its mixins are not kept",
                     plugin.getClass().getName(), t.toString());
@@ -863,6 +991,7 @@ final class MixinCacheSupport {
     private static final String SILICIUM_PLUGIN = "dev.denismasterherobrine.silicium.core.SiliciumMixinPlugin";
 
     private final Map<Class<?>, Boolean> siliciumPluginKnown = new java.util.concurrent.ConcurrentHashMap<>();
+    private final Map<Class<?>, java.util.Optional<MethodHandle>> classOnlyPlugins = new ConcurrentHashMap<>();
     private static final Set<String> SILICIUM_POST_APPLY = Set.of("dev.denismasterherobrine.silicium.mixin.prune.",
             ".continuity.ModelWrappingHandlerMixin", "com/mojang/blaze3d/platform/NativeImage", ".NativeImageMixin", "; ",
             "net/minecraft/client/resources/model/ModelBakery", ".ModelBakeryMixin",
@@ -1007,7 +1136,8 @@ final class MixinCacheSupport {
             throw new IllegalStateException("no Mixin processor");
         }
         ClassNode out = new ClassNode();
-        new ClassReader(output).accept(out, ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG);
+        List<IExtension> looking = observers;
+        new ClassReader(output).accept(out, looking.isEmpty() ? ClassReader.SKIP_CODE | ClassReader.SKIP_FRAMES | ClassReader.SKIP_DEBUG : 0);
         Set<String> before = new HashSet<>();
         ClassReader in = new ClassReader(input);
         for (String itf : in.getInterfaces()) {
@@ -1037,6 +1167,9 @@ final class MixinCacheSupport {
                     classInfoAddApplied.invoke(mixinInfo, m);
                 }
             }
+            for (IExtension extension : looking) {
+                extension.export(MixinEnvironment.getCurrentEnvironment(), dottedName, false, out);
+            }
         }
         return true;
     }
@@ -1053,14 +1186,4 @@ final class MixinCacheSupport {
         return false;
     }
 
-    static void trackLoad(org.objectweb.asm.Type type, String reason) {
-        try {
-            Object svc = MixinService.getService();
-            if (svc instanceof MixinServiceModLauncher ml && ml.getClassTracker() instanceof org.spongepowered.asm.launch.IClassProcessor tracker) {
-                tracker.processClass(cpw.mods.modlauncher.serviceapi.ILaunchPluginService.Phase.AFTER, null, type, reason);
-            }
-        } catch (Throwable ignored) {
-            // the tracker only serves Mixin's diagnostics for late configs
-        }
-    }
 }

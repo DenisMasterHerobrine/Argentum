@@ -24,8 +24,13 @@ public final class ThreadBoost {
 
     private ThreadBoost() {}
 
+    // Thread.isVirtual() is not there on Java 17.
+    private static boolean isVirtual(Thread t) {
+        return t.getClass().getName().equals("java.lang.VirtualThread");
+    }
+
     public static synchronized boolean boost(Thread t) {
-        if (!enabled() || t.isVirtual() || BOOSTED.contains(t) || !tell(t, Thread.MAX_PRIORITY)) {
+        if (!enabled() || isVirtual(t) || BOOSTED.contains(t) || !tell(t, Thread.MAX_PRIORITY)) {
             return false;
         }
         LIFTED.remove(t);
@@ -83,14 +88,19 @@ public final class ThreadBoost {
     private static boolean tell(Thread t, int value) {
         try {
             if (setPriority0 == null) {
-                Class<?> fields = Class.forName("java.lang.Thread$FieldHolder");
-                holder = Internals.lookup().findVarHandle(Thread.class, "holder", fields);
-                priority = Internals.lookup().findVarHandle(fields, "priority", int.class);
+                try {
+                    Class<?> fields = Class.forName("java.lang.Thread$FieldHolder");
+                    holder = Internals.lookup().findVarHandle(Thread.class, "holder", fields);
+                    priority = Internals.lookup().findVarHandle(fields, "priority", int.class);
+                } catch (ClassNotFoundException e) {
+                    // Before Java 19 the thread has it itself.
+                    priority = Internals.lookup().findVarHandle(Thread.class, "priority", int.class);
+                }
                 setPriority0 = Internals.lookup().findVirtual(Thread.class, "setPriority0", MethodType.methodType(void.class, int.class));
             }
             int known = t.getPriority();
             setPriority0.invoke(t, value);
-            priority.setVolatile(holder.get(t), known);
+            priority.setVolatile(holder == null ? t : holder.get(t), known);
             return true;
         } catch (Throwable e) {
             unavailable = true;

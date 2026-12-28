@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.argentum.launch.jvm;
 
 import dev.denismasterherobrine.argentum.launch.Internals;
+import java.io.File;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -24,10 +25,17 @@ final class Memory {
         this.putLong = l.findVirtual(unsafe, "putLong", MethodType.methodType(void.class, long.class, long.class)).bindTo(u);
         this.getByte = l.findVirtual(unsafe, "getByte", MethodType.methodType(byte.class, long.class)).bindTo(u);
         this.putByte = l.findVirtual(unsafe, "putByte", MethodType.methodType(void.class, long.class, byte.class)).bindTo(u);
-        Class<?> libraries = Class.forName("jdk.internal.loader.RawNativeLibraries");
         Class<?> library = Class.forName("jdk.internal.loader.NativeLibrary");
-        Object all = l.findStatic(libraries, "newInstance", MethodType.methodType(libraries, MethodHandles.Lookup.class)).invoke(l);
-        Object jvm = l.findVirtual(libraries, "load", MethodType.methodType(library, Path.class)).invoke(all, jvmLibrary());
+        Object jvm;
+        if (Runtime.version().feature() >= 19) {
+            Class<?> libraries = Class.forName("jdk.internal.loader.RawNativeLibraries");
+            Object all = l.findStatic(libraries, "newInstance", MethodType.methodType(libraries, MethodHandles.Lookup.class)).invoke(l);
+            jvm = l.findVirtual(libraries, "load", MethodType.methodType(library, Path.class)).invoke(all, jvmLibrary());
+        } else {
+            Class<?> libraries = Class.forName("jdk.internal.loader.NativeLibraries");
+            Object all = l.findStatic(libraries, "rawNativeLibraries", MethodType.methodType(libraries, Class.class, boolean.class)).invoke(Object.class, false);
+            jvm = l.findVirtual(libraries, "loadLibrary", MethodType.methodType(library, Class.class, File.class)).invoke(all, Object.class, jvmLibrary().toFile());
+        }
         if (jvm == null) {
             throw new IllegalStateException("the JVM's library cannot be opened");
         }

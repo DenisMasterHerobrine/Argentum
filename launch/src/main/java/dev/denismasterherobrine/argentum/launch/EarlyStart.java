@@ -1,35 +1,43 @@
 package dev.denismasterherobrine.argentum.launch;
 
-import dev.denismasterherobrine.argentum.launch.cache.EarlyCache;
 import dev.denismasterherobrine.argentum.launch.diag.StartupProfile;
 import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
-import dev.denismasterherobrine.argentum.launch.discovery.EarlyJars;
 import dev.denismasterherobrine.argentum.launch.io.JarPrefetcher;
 import dev.denismasterherobrine.argentum.launch.jvm.JvmPolicy;
 import dev.denismasterherobrine.argentum.launch.jvm.ThreadBoost;
-import dev.denismasterherobrine.argentum.launch.patch.EventBusLockHelperPatch;
+import dev.denismasterherobrine.argentum.launch.loader.GameVersions;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 import dev.denismasterherobrine.argentum.launch.patch.MixinBytecodePatch;
 import dev.denismasterherobrine.argentum.launch.patch.MixinMetadataPatch;
-import dev.denismasterherobrine.argentum.launch.patch.ServiceModPatches;
-import net.neoforged.fml.loading.FMLPaths;
-import net.neoforged.neoforgespi.earlywindow.GraphicsBootstrapper;
+import dev.denismasterherobrine.argentum.launch.patch.MixinTransformerPatch;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public final class EarlyStart implements GraphicsBootstrapper {
+public final class EarlyStart {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/launch");
     private static volatile Thread thread;
     private static volatile Thread main;
 
-    @Override
-    public String name() {
-        return "argentum";
+    private EarlyStart() {}
+
+    // version: null if the loader has not said it.
+    public static void begin(String version) {
+        StartupProfile.startIfRequested();
+        // Before anything is patched.
+        gameVersionKnown(version != null ? version : LoaderBackend.get().earlyMinecraftVersion());
+        start();
     }
 
-    @Override
-    public void bootstrap(String[] arguments) {
+    // For the launches in which the loader does not call Argentum that early.
+    public static void startIfMissed() {
+        if (thread == null) {
+            StartupProfile.startIfRequested();
+            start();
+        }
+    }
+
+    private static void start() {
         StartupTimeline.mark("argentum.early_start");
-        StartupProfile.startIfRequested();
         main = Thread.currentThread();
         Thread t = new Thread(EarlyStart::run, "argentum-early-start");
         t.setDaemon(true);
@@ -46,16 +54,11 @@ public final class EarlyStart implements GraphicsBootstrapper {
             ThreadBoost.boost(main);
             ThreadBoost.liftOthers();
             JvmPolicy.lighten(config);
-            // Must precede ModLauncher creating the services.
-            ServiceModPatches.apply();
+            LoaderBackend backend = LoaderBackend.get();
+            backend.beforeLibraryPatches();
             patchLibraries();
-            EarlyCache.start(task -> {
-                Thread t = new Thread(task, "argentum-class-cache-open");
-                t.setDaemon(true);
-                t.start();
-            });
-            EarlyJars.start();
-            JarPrefetcher.prefetchDirectory(FMLPaths.MODSDIR.get());
+            backend.earlyStart();
+            JarPrefetcher.prefetchDirectory(LoaderBackend.get().modsDir());
         } catch (Throwable t) {
             LOG.warn("Argentum's early start failed; the work is done where it is needed", t);
         }
@@ -69,11 +72,18 @@ public final class EarlyStart implements GraphicsBootstrapper {
             // Must precede the first use of these Mixin classes.
             MixinBytecodePatch.apply();
             MixinMetadataPatch.apply();
-            EventBusLockHelperPatch.apply();
+            MixinTransformerPatch.apply();
+            LoaderBackend.get().patchOwnLibraries();
         }
     }
 
-    static void finish() {
+    public static void finish() {
         patchLibraries();
+    }
+
+    public static void gameVersionKnown(String version) {
+        if (!GameVersions.isSupported(version)) {
+            LaunchConfig.refuse(version);
+        }
     }
 }

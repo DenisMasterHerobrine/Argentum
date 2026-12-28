@@ -6,6 +6,7 @@ import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
 import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.util.EnumSet;
 import org.objectweb.asm.ClassReader;
 import org.objectweb.asm.Opcodes;
@@ -15,6 +16,12 @@ import org.objectweb.asm.tree.ClassNode;
 import org.objectweb.asm.tree.MethodNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.spongepowered.asm.launch.IClassProcessor;
+import org.spongepowered.asm.mixin.transformer.IMixinTransformer;
+import org.spongepowered.asm.mixin.transformer.IMixinTransformerFactory;
+import org.spongepowered.asm.service.ISyntheticClassRegistry;
+import org.spongepowered.asm.service.MixinService;
+import org.spongepowered.asm.service.modlauncher.MixinServiceModLauncher;
 import org.spongepowered.asm.service.modlauncher.MixinTransformationHandler;
 
 public final class GatedTransformationHandler extends MixinTransformationHandler {
@@ -33,6 +40,64 @@ public final class GatedTransformationHandler extends MixinTransformationHandler
         this.verify = verify;
         this.pinSession = pinSession;
         current = this;
+    }
+
+    private void pinSession() {
+        try {
+            MethodHandles.Lookup lookup = Internals.lookup();
+            synchronized (this) {
+                IMixinTransformer transformer = (IMixinTransformer) lookup.findGetter(MixinTransformationHandler.class, "transformer", IMixinTransformer.class).invoke(this);
+                if (transformer == null) {
+                    IMixinTransformerFactory factory = (IMixinTransformerFactory) lookup.findGetter(MixinTransformationHandler.class, "transformerFactory",
+                            IMixinTransformerFactory.class).invoke(this);
+                    if (factory == null) {
+                        return;
+                    }
+                    transformer = factory.createTransformer();
+                    lookup.findSetter(MixinTransformationHandler.class, "transformer", IMixinTransformer.class).invoke(this, transformer);
+                    lookup.findSetter(MixinTransformationHandler.class, "registry", ISyntheticClassRegistry.class)
+                            .invoke(this, transformer.getExtensions().getSyntheticClassRegistry());
+                }
+                MixinSession.pin(transformer, this);
+            }
+        } catch (Throwable t) {
+            LOG.info("Mixin's session id stays random ({})", t.toString());
+        }
+    }
+
+    private static volatile MethodHandle handlerGetter;
+
+    // The one of the service, whatever became of it: null before Mixin made it.
+    public static Object installedTransformer() throws Throwable {
+        if (!(MixinService.getService() instanceof MixinServiceModLauncher service)) {
+            return null;
+        }
+        MethodHandle getter = handlerGetter;
+        if (getter == null) {
+            getter = Internals.lookup().findGetter(MixinServiceModLauncher.class, "transformationHandler", MixinTransformationHandler.class);
+            handlerGetter = getter;
+        }
+        Object handler = getter.invoke(service);
+        return handler == null ? null : installed().invoke(handler);
+    }
+
+    private static MethodHandle installed() throws ReflectiveOperationException {
+        MethodHandle getter = transformerGetter;
+        if (getter == null) {
+            getter = Internals.lookup().findGetter(MixinTransformationHandler.class, "transformer", IMixinTransformer.class);
+            transformerGetter = getter;
+        }
+        return getter;
+    }
+
+    public static void loadedElsewhere(Type type, String reason) {
+        try {
+            if (MixinService.getService() instanceof MixinServiceModLauncher service && service.getClassTracker() instanceof IClassProcessor tracker) {
+                tracker.processClass(Phase.AFTER, null, type, reason);
+            }
+        } catch (Throwable ignored) {
+            // the tracker only serves Mixin's diagnostics for late configs
+        }
     }
 
     public static boolean heldByCurrentThread() {
@@ -66,13 +131,7 @@ public final class GatedTransformationHandler extends MixinTransformationHandler
 
     private boolean frameReadsUntouched() {
         try {
-            MethodHandle getter = transformerGetter;
-            if (getter == null) {
-                getter = Internals.lookup().findGetter(MixinTransformationHandler.class, "transformer",
-                        Class.forName("org.spongepowered.asm.mixin.transformer.IMixinTransformer", false, MixinTransformationHandler.class.getClassLoader()));
-                transformerGetter = getter;
-            }
-            Object transformer = getter.invoke(this);
+            Object transformer = installed().invoke(this);
             if (transformer == null) {
                 return false;
             }
@@ -142,7 +201,7 @@ public final class GatedTransformationHandler extends MixinTransformationHandler
     public boolean processClass(Phase phase, ClassNode classNode, Type classType, String reason) {
         if (!sessionChecked && phase != Phase.BEFORE) {
             if (pinSession) {
-                MixinSession.pin(this);
+                pinSession();
             }
             sessionChecked = true;
         }

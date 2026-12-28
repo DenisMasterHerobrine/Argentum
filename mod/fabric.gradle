@@ -1,0 +1,88 @@
+plugins {
+    id 'java-library'
+}
+
+// Fabric: the projects <version>-fabric. Up to 1.21.11 the jar is remapped to intermediary names; later versions are not obfuscated.
+def game = stonecutter.current.version
+def obfuscated = stonecutter.eval(game, '<26.1')
+def shared = rootProject.layout.projectDirectory.dir('mod')
+
+apply plugin: obfuscated ? 'net.fabricmc.fabric-loom-remap' : 'net.fabricmc.fabric-loom'
+apply from: shared.file('common.gradle')
+
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    minecraft "net.minecraft:minecraft:${minecraft_version}"
+    if (obfuscated) {
+        mappings loom.officialMojangMappings()
+        modImplementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
+    } else {
+        implementation "net.fabricmc:fabric-loader:${fabric_loader_version}"
+    }
+}
+
+// Newer versions of Mixin have an annotation older ones read wrongly: compile against the oldest one the jar runs with.
+configurations.named('compileClasspath') {
+    resolutionStrategy.force "net.fabricmc:sponge-mixin:${fabric_mixin_version}"
+}
+
+// Loom reads it while the project is configured. Written only when it changes, or Gradle could not reuse its configuration.
+def accessWidener = layout.buildDirectory.file('generated/sources/accessWidener/argentum.accesswidener')
+def accessWidenerText = "accessWidener v2 ${obfuscated ? 'named' : 'official'}\naccessible class net/minecraft/world/phys/shapes/IndexMerger\n".toString()
+def accessWidenerFile = accessWidener.get().asFile
+if (!accessWidenerFile.exists() || accessWidenerFile.text != accessWidenerText) {
+    accessWidenerFile.parentFile.mkdirs()
+    accessWidenerFile.text = accessWidenerText
+}
+
+loom {
+    accessWidenerPath = accessWidener
+    if (obfuscated) {
+        mixin.useLegacyMixinAp = false
+    }
+}
+
+def generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    def values = [minecraft_version: minecraft_version, mod_version: mod_version, mod_name: mod_name, mod_license: mod_license, mod_authors: mod_authors,
+                  fabric_loader_minimum: fabric_loader_minimum, nested_id: 'argentum-mc' + minecraft_version.replace('.', '_')]
+    inputs.properties values
+    expand values
+    from(shared.dir('src/main/templates')) { include 'fabric.mod.json' }
+    into layout.buildDirectory.dir('generated/sources/modMetadata')
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+sourceSets.main.resources.srcDir accessWidener.map { it.asFile.parentFile }
+
+tasks.named('processResources') {
+    exclude 'META-INF/accesstransformer.cfg'
+}
+
+artifacts {
+    modArtifact tasks.named(obfuscated ? 'remapJar' : 'jar')
+}
+
+// Production-like runs: only the assembled jar and what is in run-prod/mods, on the real loader.
+[Client: net.fabricmc.loom.task.prod.ClientProductionRunTask, Server: net.fabricmc.loom.task.prod.ServerProductionRunTask].each { side, type ->
+    def directory = layout.projectDirectory.dir(side == 'Client' ? 'run-prod' : 'run-prod-server')
+    def prepare = tasks.register("prepareArgentumFullJar${side}", Copy) {
+        from configurations.argentumFullJar
+        into directory.dir('mods')
+        rename { 'argentum.jar' }
+    }
+    tasks.register("runProd${side}", type) {
+        dependsOn prepare
+        mods.setFrom()
+        runDir = directory
+        minecraftVersion = minecraft_version
+        if (side == 'Server') {
+            loaderVersion = fabric_loader_version
+            installerVersion = fabric_installer_version
+        }
+        providers.gradlePropertiesPrefixedBy('argentum.').get().each { k, v -> jvmArgs.add("-D${k}=${v}".toString()) }
+        jvmArgs.add('-Xmx' + providers.gradleProperty('argentumXmx').getOrElse('8G'))
+    }
+}

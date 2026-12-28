@@ -2,7 +2,7 @@ package dev.denismasterherobrine.argentum.launch.api;
 
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
 import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
-import dev.denismasterherobrine.argentum.launch.scan.ScanCache;
+import dev.denismasterherobrine.argentum.launch.loader.LoaderBackend;
 
 public final class ArgentumLaunch {
     private ArgentumLaunch() {}
@@ -36,7 +36,7 @@ public final class ArgentumLaunch {
     }
 
     public static void orderDependents() {
-        dev.denismasterherobrine.argentum.launch.layer.ModOrder.orderDependents();
+        LoaderBackend.get().orderDependents();
     }
 
     public static void modsConstructed() {
@@ -48,7 +48,7 @@ public final class ArgentumLaunch {
         dev.denismasterherobrine.argentum.launch.jvm.ThreadBoost.calmAll();
         StartupTimeline.finish(finalMark);
         if (LaunchConfig.get().scanCache && !LaunchConfig.get().disabled) {
-            ScanCache.pruneStaleAsync();
+            LoaderBackend.get().afterStartup();
         }
     }
 
@@ -57,23 +57,19 @@ public final class ArgentumLaunch {
     }
 
     public static java.util.stream.Stream<java.nio.file.Path> indexedPackFind(java.nio.file.Path start) {
-        return dev.denismasterherobrine.argentum.launch.io.ModPackIndex.enabled()
-                ? dev.denismasterherobrine.argentum.launch.io.ModPackIndex.find(start) : null;
+        return LoaderBackend.get().indexedPackFind(start);
     }
 
     public static String[] packIndex(java.nio.file.Path packRoot) {
-        return dev.denismasterherobrine.argentum.launch.io.ModPackIndex.enabled()
-                ? dev.denismasterherobrine.argentum.launch.io.ModPackIndex.names(packRoot) : null;
+        return LoaderBackend.get().packIndex(packRoot);
     }
 
     public static boolean packFileAbsent(java.nio.file.Path packRoot, String relative) {
-        return dev.denismasterherobrine.argentum.launch.io.ModPackIndex.enabled()
-                && dev.denismasterherobrine.argentum.launch.io.ModPackIndex.absentUnderRoot(packRoot, relative);
+        return LoaderBackend.get().packFileAbsent(packRoot, relative);
     }
 
     public static boolean packPathAbsent(java.nio.file.Path path) {
-        return dev.denismasterherobrine.argentum.launch.io.ModPackIndex.enabled()
-                && dev.denismasterherobrine.argentum.launch.io.ModPackIndex.definitelyAbsent(path);
+        return LoaderBackend.get().packPathAbsent(path);
     }
 
     public static java.util.Map<String, java.util.Set<String>> mixinTargets() {
@@ -95,6 +91,6 @@ public final class ArgentumLaunch {
     }
 
     public static void verifyPackFind(java.nio.file.Path start, java.util.List<java.nio.file.Path> indexed, java.util.List<java.nio.file.Path> walked) {
-        dev.denismasterherobrine.argentum.launch.io.ModPackIndex.verify(start, indexed, walked);
+        LoaderBackend.get().verifyPackFind(start, indexed, walked);
     }
 }

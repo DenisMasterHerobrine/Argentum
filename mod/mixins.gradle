@@ -1,0 +1,89 @@
+// Which mixins and helper classes a Minecraft version does not get. argentum.mixins.json lists all of them.
+def version = stonecutter.current.version
+def matches = { String predicate -> stonecutter.eval(version, predicate) }
+
+def mixins = [] as List<String>
+def helpers = [] as List<String>
+
+def loader = project.ext.argentumLoader
+if (loader != 'neoforge') {
+    // What NeoForge does itself: its events, its registries, its resource packs, its loading screen.
+    mixins += ['BlockCallbacksMixin', 'BlockStateIdMapPresizeMixin', 'IdMapperAccessor', 'CommonModLoaderMixin', 'RegistryManagerMixin',
+               'JarContentsPackResourcesMixin', 'PathPackResourcesMixin', 'client.ClientModLoaderMixin', 'client.NeoForgeLoadingOverlayMixin']
+    helpers += ['Argentum', 'common/JarContentsIndex', 'common/PackListing']
+} else {
+    mixins += ['RebuildCacheMixin']
+}
+if (loader != 'fabric') {
+    mixins += ['fabric.ServerStartedMixin', 'fabric.ModsReadyMixin', 'client.fabric.ClientTickMixin']
+    helpers += ['fabric/*']
+} else {
+    mixins += ['CrashReportExtenderMixin', 'GameDataMixin']
+}
+if (loader != 'forge') {
+    mixins += ['forge.BlockBakeMixin', 'client.forge.ForgeLoadingOverlayMixin']
+    helpers += ['forge/*']
+} else {
+    // Forge fills the caches of vanilla's blocks with those of the mods.
+    mixins += ['BlocksMixin', 'BootstrapMixin']
+}
+
+// The fixes for other mods were made for their NeoForge versions on Minecraft 1.21.1.
+if (loader != 'neoforge' || matches('>1.21.1')) {
+    mixins += ['compat.AnnihilatorRuleSetMixin', 'compat.RegistrateThreadSafetyMixin', 'compat.CreateRegistrateThreadSafetyMixin',
+               'compat.FramedBlocksStateCacheMixin', 'compat.ExtraSoundsCacheMixin', 'compat.BallistixCacheWarmUpMixin', 'compat.TaczGunPackCopyMixin']
+    mixins += ['DragonLibModelPass', 'FancyMenuPreLoader', 'FontManagerSharing', 'MoreCullingListeners',
+               'ResourcefulLibHighlights', 'SophisticatedBackpacksShapes', 'MoreCullingLazyShapes', 'ModernFixLocationBuilder', 'ModernFixBakeHelper',
+               'FramedBlocksWrapping', 'SiliciumSharedSounds', 'JourneyMapFiles', 'ContinuityRules', 'ContinuityBlockLists', 'ContinuityEmissives',
+               'ContinuityAbsent', 'PuzzlesLibTopLevelLocations', 'TaczCubesGson', 'TaczParallelParse'].collect { "client.compat.${it}Mixin".toString() }
+    mixins += ['client.ModelLocationsWindowMixin', 'client.ModelReloadEndMixin', 'client.ModelBakeryAdditionalModelsMixin',
+               'client.ReloadableResourceManagerAccessor', 'client.SoundManagerMixin', 'client.ClientModLoaderMixin']
+    helpers += ['client/compat/*', 'client/ModelsAhead', 'common/AnnihilatorCompat', 'common/BallistixCompat', 'common/ExtraSoundsCache',
+                'common/FramedBlocksCompat', 'common/TaczGunPackCopy', 'common/RegistrateSafety', 'common/SetupOrder']
+}
+if (!matches('1.21.1')) {
+    // Model loading was rewritten in 1.21.4: it loads in parallel by itself, and later versions bake in parallel too. 1.20.1 has yet another one.
+    mixins += ['client.BlockModelShaperAccessor', 'client.BlockModelShaperMixin', 'client.ModelBakeryMixin', 'client.ModelBakerImplMixin',
+               'client.BlockStateModelLoaderMixin', 'client.ModelManagerMixin']
+    helpers += ['client/StateModelLocations', 'client/ConcurrentObject2IntMap', 'client/ThreadLocalObjectArrayList', 'common/CapturedFailure']
+}
+if (!matches('1.21.4')) {
+    mixins += ['client.ModelBakingMixin', 'client.ModelBakingTexturesMixin']
+}
+if (!matches('1.21.1') && !matches('1.21.4')) {
+    mixins += ['client.compat.FabricModelLoadingDispatcherMixin']
+    helpers += ['common/FabricModelLoading']
+}
+if (matches('1.20.1')) {
+    helpers += ['client/ParallelBaking', 'ArgentumConfig']
+    mixins += ['client.compat.FerriteCoreDeduplicatorMixin', 'client.BakedQuadAccessor']
+}
+if (matches('>1.21.1')) {
+    // The game does not compute the caches again when tags change; Fabric API fills those of a mod's block when it is registered.
+    mixins += ['RebuildCacheMixin']
+}
+if (matches('>1.21.4')) {
+    // Shapes are functions of the state now: see WallBlockStateShapesMixin.
+    mixins += ['WallBlockShapesMixin', 'CrossCollisionShapesMixin']
+    helpers += ['common/WallShapeTemplates', 'common/CrossShapeTemplates']
+    // The loader hands out jars without a file system: see JarContentsPackResourcesMixin.
+    mixins += ['PathPackResourcesMixin']
+    helpers += ['common/PackListing']
+    mixins += ['client.compat.FerriteCoreDeduplicatorMixin', 'client.BakedQuadAccessor', 'client.NeoForgeLoadingOverlayMixin']
+    helpers += ['client/ParallelBaking', 'ArgentumConfig']
+} else {
+    mixins += ['WallBlockStateShapesMixin', 'CrossCollisionStateShapesMixin', 'JarContentsPackResourcesMixin']
+    helpers += ['common/StateShapeTemplates', 'common/JarContentsIndex']
+}
+if (matches('>=26.1')) {
+    // The game builds state definitions without streams by itself.
+    mixins += ['StateDefinitionMixin']
+    helpers += ['common/StateCombinations']
+}
+
+mixins += matches('>=26.4') ? ['GameDataMixin'] : ['RegistryManagerMixin']
+
+ext.argentumMixinsLeftOut = mixins.unique()
+
+def root = '**/dev/denismasterherobrine/argentum/'
+stonecutter.files.disable(true, mixins.collect { root + 'mixin/' + it.replace('.', '/') + '.java' } + helpers.collect { root + it + '.java' })

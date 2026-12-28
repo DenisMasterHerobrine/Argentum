@@ -17,12 +17,16 @@ import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 
 @Pseudo
-@Mixin(targets = "org.embeddedt.modernfix.neoforge.dynresources.ModelLocationBuilder", remap = false)
+@Mixin(targets = {
+        "org.embeddedt.modernfix.neoforge.dynresources.ModelLocationBuilder",
+        "org.embeddedt.modernfix.forge.dynresources.ModelLocationBuilder" // since 5.29
+}, remap = false)
 public abstract class ModernFixLocationBuilderMixin {
     @Unique
     private static volatile MethodHandle argentum$generate;
 
-    @Inject(method = "generateForBlock", at = @At("HEAD"), cancellable = true, remap = false)
+    @Inject(method = "generateForBlock(Ljava/util/Set;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/resources/ResourceLocation;)V",
+            at = @At("HEAD"), cancellable = true, remap = false, require = 0)
     private void argentum$generateOncePerReload(Set<ModelResourceLocation> out, Block block, ResourceLocation id, CallbackInfo ci) {
         if (SharedModelWork.generating()) {
             return;

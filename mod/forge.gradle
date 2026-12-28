@@ -1,0 +1,86 @@
+plugins {
+    id 'java-library'
+    id 'net.neoforged.moddev.legacyforge'
+}
+
+// Forge: the project 1.20.1-forge. The jar is remapped to SRG names.
+def shared = rootProject.layout.projectDirectory.dir('mod')
+
+apply from: shared.file('common.gradle')
+
+repositories {
+    mavenCentral()
+}
+
+sourceSets {
+    prodtest
+}
+
+legacyForge {
+    version = project.forge_version
+    accessTransformers.files.setFrom(shared.file('src/main/resources/META-INF/accesstransformer.cfg'))
+    addModdingDependenciesTo(sourceSets.prodtest)
+
+    runs {
+        prodClient {
+            client()
+            sourceSet = sourceSets.prodtest
+            loadedMods = []
+            gameDirectory = layout.projectDirectory.dir('run-prod')
+        }
+
+        prodServer {
+            server()
+            sourceSet = sourceSets.prodtest
+            loadedMods = []
+            gameDirectory = layout.projectDirectory.dir('run-prod-server')
+            programArgument '--nogui'
+        }
+
+        configureEach {
+            providers.gradlePropertiesPrefixedBy('argentum.').get().each { k, v -> systemProperty(k, v) }
+            jvmArgument('-Xmx' + providers.gradleProperty('argentumXmx').getOrElse('8G'))
+        }
+    }
+
+    mods {
+        "${mod_id}" {
+            sourceSet(sourceSets.main)
+        }
+    }
+}
+
+mixin {
+    add sourceSets.main, "${mod_id}.refmap.json"
+    config "${mod_id}.mixins.json"
+}
+
+// Forge finds the mixins through the manifest.
+tasks.named('jar', Jar) {
+    manifest {
+        attributes 'MixinConfigs': "${mod_id}.mixins.json"
+    }
+}
+
+dependencies {
+    annotationProcessor "org.spongepowered:mixin:${forge_mixin_version}:processor"
+    // Forge has no MixinExtras of its own.
+    compileOnly "io.github.llamalad7:mixinextras-common:${mixinextras_version}"
+    annotationProcessor "io.github.llamalad7:mixinextras-common:${mixinextras_version}"
+    jarJar(implementation("io.github.llamalad7:mixinextras-forge:${mixinextras_version}"))
+}
+
+def generateModMetadata = tasks.register('generateModMetadata', ProcessResources) {
+    def values = [minecraft_version_range: minecraft_version_range, forge_version_range: forge_version_range, loader_version_range: loader_version_range,
+                  mod_id: mod_id, mod_name: mod_name, mod_license: mod_license, mod_version: mod_version, mod_authors: mod_authors, mod_description: mod_description]
+    inputs.properties values
+    expand values
+    from(shared.dir('src/main/templates')) { include 'META-INF/mods.toml', 'pack.mcmeta' }
+    into layout.buildDirectory.dir('generated/sources/modMetadata')
+}
+
+sourceSets.main.resources.srcDir generateModMetadata
+
+artifacts {
+    modArtifact tasks.named('reobfJar')
+}

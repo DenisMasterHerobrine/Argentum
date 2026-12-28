@@ -2,18 +2,24 @@ package dev.denismasterherobrine.argentum.launch.gate;
 
 import cpw.mods.modlauncher.api.ITransformerActivity;
 import cpw.mods.modlauncher.api.NamedPath;
+import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
+import dev.denismasterherobrine.argentum.launch.index.ClassHierarchy;
 import dev.denismasterherobrine.argentum.launch.io.ModuleResourceIndex;
 import java.io.IOException;
 import java.util.EnumSet;
 import java.util.List;
+import java.util.Map;
 import org.objectweb.asm.Type;
 import org.objectweb.asm.tree.ClassNode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.launch.IClassProcessor;
 import org.spongepowered.asm.launch.MixinLaunchPlugin;
 import org.spongepowered.asm.launch.Phases;
 
 public final class GatedMixinPlugin extends MixinLaunchPlugin {
+    private static final Logger LOG = LoggerFactory.getLogger("argentum/gate");
     private volatile List<IClassProcessor> liveProcessors = List.of();
     private volatile MixinPrefetch prefetch;
 
@@ -22,16 +28,24 @@ public final class GatedMixinPlugin extends MixinLaunchPlugin {
     }
 
     @Override
+    @SuppressWarnings("unchecked")
     public void initializeLaunch(ITransformerLoader transformerLoader, NamedPath[] specialPaths) {
         LaunchConfig config = LaunchConfig.get();
         if (config.feature("indexed_module_resources")) {
             ModuleResourceIndex.install(Thread.currentThread().getContextClassLoader(), config.verify);
         }
+        try {
+            ClassLoader loader = Thread.currentThread().getContextClassLoader();
+            Class<?> type = Class.forName("cpw.mods.cl.ModuleClassLoader", false, loader.getClass().getClassLoader());
+            ClassHierarchy.gamePackages(((Map<String, ?>) Internals.getField(loader, type, "packageLookup", Map.class)).keySet());
+        } catch (Throwable t) {
+            LOG.debug("The game's packages are not known; more classes than necessary go to Mixin", t);
+        }
         MixinAhead.start(config);
         super.initializeLaunch(transformerLoader, specialPaths);
-        dev.denismasterherobrine.argentum.launch.cache.ClassCache.install(Thread.currentThread().getContextClassLoader());
+        dev.denismasterherobrine.argentum.launch.cache.ModLauncherClassCache.install(Thread.currentThread().getContextClassLoader());
         if (config.feature("prefetch_mixin_classes")) {
-            prefetch = MixinPrefetch.start(transformerLoader, config.verify);
+            prefetch = MixinPrefetch.start(transformerLoader::buildTransformedClassNodeFor, config.verify);
         }
     }
 
@@ -40,6 +54,14 @@ public final class GatedMixinPlugin extends MixinLaunchPlugin {
     public void addResources(List resources) {
         MixinContainers.fill(resources);
         super.addResources(resources);
+    }
+
+    // Mixin 0.8.5 asks here; later versions come from here to the method below.
+    @Override
+    public ClassNode getClassNode(String name, boolean runTransformers) throws ClassNotFoundException, IOException {
+        MixinPrefetch p = MixinPrefetch.SAYS_HOW || !runTransformers ? null : prefetch;
+        ClassNode node = p == null ? null : p.take(name);
+        return node != null ? node : super.getClassNode(name, runTransformers);
     }
 
     @Override

@@ -12,7 +12,7 @@ import org.spongepowered.asm.mixin.injection.At;
 
 @Mixin(SpriteLoader.class)
 public abstract class SpriteLoaderMixin {
-    @WrapOperation(method = "lambda$stitch$2", at = @At(value = "INVOKE", target = "Ljava/util/Collection;forEach(Ljava/util/function/Consumer;)V"), require = 0)
+    @WrapOperation(method = /*? if fabric && <26.1 {*/ /*"method_45840" *//*?} else if forge {*/ /*"m_246625_", remap = false *//*?} else {*/ "/^lambda\\$stitch\\$\\d+$/" /*?}*/, at = @At(value = "INVOKE", target = "Ljava/util/Collection;forEach(Ljava/util/function/Consumer;)V"), require = 0)
     private static void argentum$onAllCores(Collection<TextureAtlasSprite> sprites, Consumer<TextureAtlasSprite> makeLevels, Operation<Void> original) {
         if (!MipLevels.onAllCores(sprites, makeLevels)) {
             original.call(sprites, makeLevels);

@@ -28,7 +28,7 @@ public final class CacheLaunchPlugin implements ILaunchPluginService {
     public void initializeLaunch(ITransformerLoader transformerLoader, NamedPath[] specialPaths) {
         dev.denismasterherobrine.argentum.launch.diag.UnwrittenLogLevels.install(dev.denismasterherobrine.argentum.launch.LaunchConfig.get());
         ClassLoader gameLoader = Thread.currentThread().getContextClassLoader();
-        ClassCache.install(gameLoader);
+        ModLauncherClassCache.install(gameLoader);
         ClassPreloader.start(gameLoader);
     }
 }

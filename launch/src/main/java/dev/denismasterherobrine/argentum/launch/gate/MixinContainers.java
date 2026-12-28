@@ -3,7 +3,7 @@ package dev.denismasterherobrine.argentum.launch.gate;
 import cpw.mods.jarhandling.SecureJar;
 import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
-import dev.denismasterherobrine.argentum.launch.discovery.EarlyJars;
+import dev.denismasterherobrine.argentum.launch.Threads;
 import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
@@ -115,7 +115,7 @@ public final class MixinContainers {
                     } catch (Throwable t) {
                         return null;
                     }
-                }, EarlyJars.pool()));
+                }, Threads.pool()));
             }
             List<URI> uris = new ArrayList<>(results.keySet());
             for (URI uri : uris) {

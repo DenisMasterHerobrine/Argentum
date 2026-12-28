@@ -19,7 +19,8 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
 @Mixin(ClientLanguage.class)
 public abstract class ClientLanguageMixin {
-    private static final String APPEND = "appendFrom(Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;)V";
+    // NeoForge's language files can also hold components.
+    private static final String APPEND = /*? if neoforge {*/ "appendFrom(Ljava/lang/String;Ljava/util/List;Ljava/util/Map;Ljava/util/Map;)V" /*?} else {*/ /*"appendFrom" *//*?}*/;
 
     @Inject(method = "loadFrom", at = @At("HEAD"), require = 0)
     private static void argentum$begin(ResourceManager manager, List<String> languages, boolean rightToLeft, CallbackInfoReturnable<ClientLanguage> cir) {
@@ -44,11 +45,19 @@ public abstract class ClientLanguageMixin {
     }
 
     @WrapOperation(method = APPEND, at = @At(value = "INVOKE",
-            target = "Lnet/minecraft/locale/Language;loadFromJson(Ljava/io/InputStream;Ljava/util/function/BiConsumer;Ljava/util/function/BiConsumer;)V"), require = 0)
+            target = /*? if neoforge {*/ "Lnet/minecraft/locale/Language;loadFromJson(Ljava/io/InputStream;Ljava/util/function/BiConsumer;Ljava/util/function/BiConsumer;)V" /*?} else {*/ /*"Lnet/minecraft/locale/Language;loadFromJson(Ljava/io/InputStream;Ljava/util/function/BiConsumer;)V" *//*?}*/), require = 0)
+    //? if neoforge {
     private static void argentum$parsedElsewhere(InputStream in, BiConsumer<String, String> strings, BiConsumer<String, Component> components,
                                                  Operation<Void> original, @Local Resource resource) {
         if (!LanguageFiles.replay(resource, strings, components)) {
             original.call(in, strings, components);
         }
     }
+    //?} else {
+    /*private static void argentum$parsedElsewhere(InputStream in, BiConsumer<String, String> strings, Operation<Void> original, @Local Resource resource) {
+        if (!LanguageFiles.replay(resource, strings, (key, component) -> {})) {
+            original.call(in, strings);
+        }
+    }
+    *///?}
 }

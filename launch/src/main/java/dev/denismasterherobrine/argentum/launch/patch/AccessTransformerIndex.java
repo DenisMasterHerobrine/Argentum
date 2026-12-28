@@ -57,7 +57,14 @@ public final class AccessTransformerIndex {
             if (engine == null || !engine.getClass().getName().equals(ENGINE)) {
                 throw new IllegalStateException("unexpected access transformer engine " + (engine == null ? null : engine.getClass().getName()));
             }
-            Class<?> listClass = Class.forName(LIST, false, engine.getClass().getClassLoader());
+            Class<?> listClass;
+            try {
+                listClass = Class.forName(LIST, false, engine.getClass().getClassLoader());
+            } catch (ClassNotFoundException e) {
+                newer = Newer.of(lookup, engine);
+                LOG.info("This loader has a newer access transformer library; its own lookup is used");
+                return;
+            }
             Field masterList = engine.getClass().getDeclaredField("masterList");
             if (masterList.getType() != listClass || Modifier.isStatic(masterList.getModifiers())) {
                 throw new IllegalStateException("unexpected masterList field " + masterList);
@@ -153,7 +160,7 @@ public final class AccessTransformerIndex {
         if (l == null) {
             return;
         }
-        dev.denismasterherobrine.argentum.launch.discovery.EarlyJars.pool().execute(() -> {
+        dev.denismasterherobrine.argentum.launch.Threads.pool().execute(() -> {
             try {
                 List<? extends net.neoforged.neoforgespi.language.IConfigurable> entries = mod.getModFileInfo().getConfig().getConfigList("accessTransformers");
                 List<String> names = new ArrayList<>();
@@ -353,7 +360,77 @@ public final class AccessTransformerIndex {
 
     private static volatile Object masterList;
 
+    // The entries of the library since version 11, for keys only.
+    private static final class Newer {
+        private final Object files;
+        private final MethodHandle entries, className, modifier, finalState;
+        private volatile Map<String, Long> byClass;
+        private volatile int indexed = -1;
+
+        private Newer(MethodHandles.Lookup lookup, Object files) throws ReflectiveOperationException {
+            ClassLoader loader = files.getClass().getClassLoader();
+            Class<?> target = Class.forName("net.neoforged.accesstransformer.parser.Target", false, loader);
+            Class<?> change = Class.forName("net.neoforged.accesstransformer.parser.Transformation", false, loader);
+            this.files = files;
+            this.entries = lookup.findVirtual(files.getClass(), "getAccessTransformers", MethodType.methodType(Map.class));
+            this.className = lookup.findVirtual(target, "className", MethodType.methodType(String.class));
+            this.modifier = lookup.unreflect(change.getMethod("modifier"));
+            this.finalState = lookup.unreflect(change.getMethod("finalState"));
+        }
+
+        static Newer of(MethodHandles.Lookup lookup, Object engine) {
+            try {
+                Object list = lookup.unreflectGetter(engine.getClass().getDeclaredField("masterList")).invoke(engine);
+                return new Newer(lookup, lookup.unreflectGetter(list.getClass().getDeclaredField("atFiles")).invoke(list));
+            } catch (Throwable t) {
+                LOG.info("The entries of the access transformer library are not readable; classes they change are not kept ({})", t.toString());
+                return null;
+            }
+        }
+
+        long fingerprint(String internalName) throws Throwable {
+            Map<?, ?> all = (Map<?, ?>) entries.invoke(files);
+            Map<String, Long> index = byClass;
+            if (index == null || indexed != all.size()) {
+                Map<String, List<String>> texts = new HashMap<>();
+                for (Map.Entry<?, ?> e : all.entrySet()) {
+                    texts.computeIfAbsent((String) className.invoke(e.getKey()), k -> new ArrayList<>(4))
+                            .add(e.getKey() + " " + modifier.invoke(e.getValue()) + " " + finalState.invoke(e.getValue()));
+                }
+                index = new HashMap<>(texts.size() * 2);
+                for (Map.Entry<String, List<String>> e : texts.entrySet()) {
+                    index.put(e.getKey(), text(e.getValue()));
+                }
+                byClass = index;
+                indexed = all.size();
+            }
+            return index.getOrDefault(internalName.replace('/', '.'), 1L);
+        }
+    }
+
+    private static volatile Newer newer;
+
+    private static long text(List<String> texts) {
+        java.util.Collections.sort(texts);
+        long fp = 0x1F2E3D4C5B6A7988L;
+        for (String t : texts) {
+            for (int i = 0; i < t.length(); i++) {
+                fp = 31 * fp + t.charAt(i);
+            }
+            fp = fp * 0x9E3779B97F4A7C15L + t.hashCode();
+        }
+        return fp == 0 ? 2 : fp;
+    }
+
     public static long fingerprint(String internalName) {
+        Newer n = newer;
+        if (n != null) {
+            try {
+                return n.fingerprint(internalName);
+            } catch (Throwable t) {
+                return 0;
+            }
+        }
         Handles h = handles;
         Object list = masterList;
         if (h == null || list == null) {
@@ -373,15 +450,7 @@ public final class AccessTransformerIndex {
             for (Object at : entries) {
                 texts.add(String.valueOf(at));
             }
-            java.util.Collections.sort(texts);
-            long fp = 0x1F2E3D4C5B6A7988L;
-            for (String t : texts) {
-                for (int i = 0; i < t.length(); i++) {
-                    fp = 31 * fp + t.charAt(i);
-                }
-                fp = fp * 0x9E3779B97F4A7C15L + t.hashCode();
-            }
-            return fp == 0 ? 2 : fp;
+            return text(texts);
         } catch (Throwable t) {
             return 0;
         }

@@ -2,8 +2,8 @@ package dev.denismasterherobrine.argentum.launch.gate;
 
 import dev.denismasterherobrine.argentum.launch.Internals;
 import dev.denismasterherobrine.argentum.launch.LaunchConfig;
+import dev.denismasterherobrine.argentum.launch.Threads;
 import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
-import dev.denismasterherobrine.argentum.launch.discovery.EarlyJars;
 import dev.denismasterherobrine.argentum.launch.patch.MixinMetadataPatch;
 import java.io.InputStream;
 import java.io.InputStreamReader;
@@ -81,7 +81,7 @@ final class MixinAhead {
             }
             for (String name : new LinkedHashSet<>(names)) {
                 FutureTask<Object> task = ahead.configs.get(name);
-                EarlyJars.pool().execute(() -> ahead.run(task));
+                Threads.pool().execute(() -> ahead.run(task));
             }
             if (MixinMetadataPatch.hook(MixinMetadataPatch.CONFIG, ahead::configHook)) {
                 MixinMetadataPatch.hook(MixinMetadataPatch.REFERENCE_MAPPER, ahead::refmapHook);
@@ -134,7 +134,7 @@ final class MixinAhead {
                 if (refmap != null) {
                     FutureTask<Object> task = new FutureTask<>(() -> readRefmap(refmap));
                     if (refmaps.putIfAbsent(refmap, task) == null) {
-                        EarlyJars.pool().execute(() -> run(task));
+                        Threads.pool().execute(() -> run(task));
                     }
                 }
             }

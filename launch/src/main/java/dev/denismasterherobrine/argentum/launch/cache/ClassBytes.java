@@ -5,14 +5,14 @@ import java.util.List;
 import java.util.zip.CRC32;
 import java.util.zip.CRC32C;
 
-final class ClassBytes {
+public final class ClassBytes {
     private ClassBytes() {}
 
-    static long hash(byte[] bytes) {
+    public static long hash(byte[] bytes) {
         return hash(bytes, 0, bytes.length);
     }
 
-    static long hash(byte[] bytes, int offset, int length) {
+    public static long hash(byte[] bytes, int offset, int length) {
         CRC32C c = new CRC32C();
         c.update(bytes, offset, length);
         CRC32 d = new CRC32();
@@ -20,16 +20,16 @@ final class ClassBytes {
         return ((c.getValue() << 32) | d.getValue()) ^ ((long) length * 0x9E3779B97F4A7C15L);
     }
 
-    static long mix(long h, long v) {
+    public static long mix(long h, long v) {
         h ^= v + 0x9E3779B97F4A7C15L + (h << 6) + (h >>> 2);
         return h * 0xBF58476D1CE4E5B9L;
     }
 
-    static long mix(long h, String s) {
+    public static long mix(long h, String s) {
         return mix(h, s == null ? 0 : (long) s.hashCode() * 31 + s.length());
     }
 
-    static long mixStrong(long h, String s) {
+    public static long mixStrong(long h, String s) {
         if (s == null) {
             return mix(h, 0x1234L);
         }

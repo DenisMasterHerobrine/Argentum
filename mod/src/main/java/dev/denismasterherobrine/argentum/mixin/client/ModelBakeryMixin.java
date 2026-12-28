@@ -40,7 +40,6 @@ public abstract class ModelBakeryMixin {
     @Shadow @Final @Mutable Map bakedCache;
     @Shadow @Final @Mutable private Map<ModelResourceLocation, UnbakedModel> topLevelModels;
     @Shadow @Final @Mutable private Map<ModelResourceLocation, BakedModel> bakedTopLevelModels;
-    @Shadow @Final private Set<ResourceLocation> loadingStack;
 
     @Shadow
     private void loadItemModelAndDependencies(ResourceLocation location) {
@@ -159,7 +158,7 @@ public abstract class ModelBakeryMixin {
         if (cached != null) {
             return cached == ARGENTUM_NULL_MODEL ? null : cached;
         }
-        synchronized (this.loadingStack) {
+        synchronized (ParallelBaking.ONE_AT_A_TIME) {
             return original.call(location);
         }
     }

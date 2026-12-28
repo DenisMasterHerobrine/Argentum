@@ -14,14 +14,18 @@ import java.util.Map;
 import java.util.Set;
 import java.util.SortedMap;
 import java.util.TreeMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ForkJoinTask;
 import java.util.concurrent.RecursiveAction;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.TimeoutException;
 import java.util.function.Function;
+//? if <26.3
 import java.util.function.Predicate;
 import net.minecraft.resources.ResourceLocation;
 import net.minecraft.server.packs.resources.FallbackResourceManager;
+//? if >=26.3
+/*import net.minecraft.server.packs.resources.ResourceManager;*/
 
 public final class ParallelListing {
     private static final int MIN_NAMESPACES = 16;
@@ -33,15 +37,15 @@ public final class ParallelListing {
 
     private ParallelListing() {}
 
-    public record ExtensionFilter(String extension) implements Predicate<ResourceLocation> {
+    public record ExtensionFilter(String extension) implements /*? if >=26.3 {*/ /*ResourceManager.Selector *//*?} else {*/ Predicate<ResourceLocation> /*?}*/ {
         @Override
-        public boolean test(ResourceLocation location) {
+        public boolean /*? if >=26.3 {*/ /*isIncluded *//*?} else {*/ test /*?}*/(ResourceLocation location) {
             return location.getPath().endsWith(this.extension);
         }
     }
 
     public static <V> boolean fill(Map<ResourceLocation, V> into, Collection<FallbackResourceManager> namespaces,
-                                   Function<FallbackResourceManager, Map<ResourceLocation, V>> lister, Predicate<ResourceLocation> filter) {
+                                   Function<FallbackResourceManager, Map<ResourceLocation, V>> lister, Object filter) {
         if (broken || !(filter instanceof ExtensionFilter) || namespaces.size() < MIN_NAMESPACES || INSIDE.get() != null
                 || !LaunchBridge.feature("parallel_resource_listing", true)) {
             return false;
@@ -53,17 +57,26 @@ public final class ParallelListing {
         List<FallbackResourceManager> managers = new ArrayList<>(namespaces);
         @SuppressWarnings("unchecked")
         Map<ResourceLocation, V>[] results = new Map[managers.size()];
-        ForkJoinTask<Void> all = ParallelWork.pool().submit(new Range<>(managers, lister, results, 0, managers.size()));
-        try {
-            all.get(PATIENCE_SECONDS, TimeUnit.SECONDS);
-        } catch (TimeoutException e) {
-            broken = true;
-            LogUtils.getLogger().warn("Listing resources on several threads made no progress; they are listed by the calling thread from now on");
-            return false;
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-            return false;
-        } catch (Exception e) {
+        Set<Thread> listing = ConcurrentHashMap.newKeySet();
+        ForkJoinTask<Void> all = ParallelWork.pool().submit(new Range<>(managers, lister, results, listing, 0, managers.size()));
+        while (!all.isDone()) {
+            try {
+                all.get(PATIENCE_SECONDS, TimeUnit.SECONDS);
+            } catch (TimeoutException e) {
+                // A slow disk can take minutes, but then threads are reading. Given up when all of them wait for something, which this thread may hold.
+                if (!all.isDone() && listing.stream().noneMatch(thread -> thread.getState() == Thread.State.RUNNABLE)) {
+                    broken = true;
+                    LogUtils.getLogger().warn("Listing resources on several threads made no progress; they are listed by the calling thread from now on");
+                    return false;
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return false;
+            } catch (Exception e) {
+                return false;
+            }
+        }
+        if (all.isCompletedAbnormally()) {
             return false;
         }
         int total = 0;
@@ -145,14 +158,16 @@ public final class ParallelListing {
         private final List<FallbackResourceManager> managers;
         private final transient Function<FallbackResourceManager, Map<ResourceLocation, V>> lister;
         private final transient Map<ResourceLocation, V>[] results;
+        private final transient Set<Thread> listing;
         private final int from;
         private final int to;
 
         Range(List<FallbackResourceManager> managers, Function<FallbackResourceManager, Map<ResourceLocation, V>> lister, Map<ResourceLocation, V>[] results,
-              int from, int to) {
+              Set<Thread> listing, int from, int to) {
             this.managers = managers;
             this.lister = lister;
             this.results = results;
+            this.listing = listing;
             this.from = from;
             this.to = to;
         }
@@ -161,16 +176,18 @@ public final class ParallelListing {
         protected void compute() {
             if (this.to - this.from > 1) {
                 int middle = this.from + this.to >>> 1;
-                invokeAll(new Range<>(this.managers, this.lister, this.results, this.from, middle),
-                        new Range<>(this.managers, this.lister, this.results, middle, this.to));
+                invokeAll(new Range<>(this.managers, this.lister, this.results, this.listing, this.from, middle),
+                        new Range<>(this.managers, this.lister, this.results, this.listing, middle, this.to));
                 return;
             }
             boolean nested = INSIDE.get() != null;
             INSIDE.set(Boolean.TRUE);
+            this.listing.add(Thread.currentThread());
             try {
                 this.results[this.from] = this.lister.apply(this.managers.get(this.from));
             } finally {
                 if (!nested) {
+                    this.listing.remove(Thread.currentThread());
                     INSIDE.remove();
                 }
             }

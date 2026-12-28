@@ -1,6 +1,7 @@
 package dev.denismasterherobrine.argentum.mixin;
 
 import dev.denismasterherobrine.argentum.LaunchBridge;
+//? if 1.21.1
 import dev.denismasterherobrine.argentum.common.SetupOrder;
 import net.neoforged.neoforge.internal.CommonModLoader;
 import org.spongepowered.asm.mixin.Mixin;
@@ -20,11 +21,19 @@ public abstract class CommonModLoaderMixin {
 
     @Inject(method = "load", at = @At(value = "INVOKE", target = DISPATCH, ordinal = 0, shift = At.Shift.AFTER), require = 0)
     private static void argentum$commonSetupDone(CallbackInfo ci) {
+        //? if 1.21.1 {
         SetupOrder.commonSetupDone();
+        //?} else {
+        /*LaunchBridge.mark("mods.common_setup.done");
+        *///?}
     }
 
     @Inject(method = "load", at = @At(value = "INVOKE", target = DISPATCH, ordinal = 1, shift = At.Shift.AFTER), require = 0)
     private static void argentum$sidedSetupDone(CallbackInfo ci) {
+        //? if 1.21.1 {
         SetupOrder.sidedSetupDone();
+        //?} else {
+        /*LaunchBridge.mark("mods.sided_setup.done");
+        *///?}
     }
 }

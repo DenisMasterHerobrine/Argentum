@@ -39,7 +39,7 @@ public final class SharedModelWork {
         aheadOfReload = true;
         Thread t = new Thread(() -> {
             try {
-                Class<?> builder = Class.forName("org.embeddedt.modernfix.neoforge.dynresources.ModelLocationBuilder", true, SharedModelWork.class.getClassLoader());
+                Class<?> builder = modernFixLocationBuilder();
                 precomputeModernFixLocations(builder, java.lang.invoke.MethodHandles.publicLookup().findVirtual(builder, "generateForBlock",
                         java.lang.invoke.MethodType.methodType(void.class, Set.class, Block.class, net.minecraft.resources.ResourceLocation.class)));
                 collectRegistryLocations();
@@ -49,6 +49,13 @@ public final class SharedModelWork {
         }, "argentum-model-locations");
         t.setDaemon(true);
         t.start();
+    }
+
+    private static Class<?> modernFixLocationBuilder() throws ClassNotFoundException {
+        String since529 = "org.embeddedt.modernfix.forge.dynresources.ModelLocationBuilder";
+        String name = dev.denismasterherobrine.argentum.common.OtherMods.modernFixHas(since529) ? since529
+                : "org.embeddedt.modernfix.neoforge.dynresources.ModelLocationBuilder";
+        return Class.forName(name, true, SharedModelWork.class.getClassLoader());
     }
 
     private static volatile boolean modernFixPrecomputed;
@@ -125,7 +132,7 @@ public final class SharedModelWork {
     private static volatile RegistryLocations registryLocations;
 
     private static void collectRegistryLocations() {
-        if (!String.valueOf(dev.denismasterherobrine.argentum.common.OtherMods.version("modernfix")).startsWith("5.27.")) {
+        if (!dev.denismasterherobrine.argentum.common.OtherMods.modernFixModelLocationsKnown()) {
             return;
         }
         long start = System.nanoTime();
@@ -179,7 +186,7 @@ public final class SharedModelWork {
         }
         verified = true;
         try {
-            Class<?> builderClass = Class.forName("org.embeddedt.modernfix.neoforge.dynresources.ModelLocationBuilder", true, SharedModelWork.class.getClassLoader());
+            Class<?> builderClass = modernFixLocationBuilder();
             java.lang.invoke.MethodHandle generate = java.lang.invoke.MethodHandles.publicLookup().findVirtual(builderClass, "generateForBlock",
                     java.lang.invoke.MethodType.methodType(void.class, Set.class, Block.class, net.minecraft.resources.ResourceLocation.class));
             Object builder = builderClass.getDeclaredConstructor().newInstance();
@@ -198,6 +205,8 @@ public final class SharedModelWork {
             }
             if (wrong > 0) {
                 com.mojang.logging.LogUtils.getLogger().error("VERIFY MISMATCH: the model locations of {} blocks are not those ModernFix generates", wrong);
+            } else {
+                com.mojang.logging.LogUtils.getLogger().info("VERIFY: the model locations of {} blocks are those ModernFix generates", MODERNFIX_LOCATIONS.size());
             }
         } catch (Throwable t) {
             com.mojang.logging.LogUtils.getLogger().error("VERIFY MISMATCH: ModernFix's model locations could not be compared", t);

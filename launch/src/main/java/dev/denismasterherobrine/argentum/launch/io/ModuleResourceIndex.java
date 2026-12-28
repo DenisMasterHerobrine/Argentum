@@ -6,6 +6,7 @@ import dev.denismasterherobrine.argentum.launch.diag.StartupTimeline;
 import java.io.IOException;
 import java.io.InputStream;
 import java.lang.invoke.MethodHandle;
+import java.lang.invoke.MethodHandles;
 import java.lang.module.ModuleDescriptor;
 import java.lang.reflect.Field;
 import java.net.URI;
@@ -294,9 +295,9 @@ public final class ModuleResourceIndex {
             }
             Class<?> jar = Class.forName("cpw.mods.jarhandling.impl.Jar", false, sjh);
             Class<?> provider = Class.forName("cpw.mods.jarhandling.impl.Jar$JarModuleDataProvider", false, sjh);
-            Class<?> contents = Class.forName("cpw.mods.jarhandling.impl.JarContentsImpl", false, sjh);
+            // Before SecureJarHandler 3 the jar itself has what is in its contents since.
+            Class<?> contents = hasField(jar, "contents") ? Class.forName("cpw.mods.jarhandling.impl.JarContentsImpl", false, sjh) : jar;
             Class<?> ufs = Class.forName("cpw.mods.niofs.union.UnionFileSystem", false, sjh);
-            Class<?> filter = Class.forName("cpw.mods.niofs.union.UnionPathFilter", false, sjh);
             Class<?> metadata = Class.forName("cpw.mods.niofs.union.UnionFileSystem$EmbeddedFileSystemMetadata", false, sjh);
             return new Handles(
                     lookup.findGetter(mcl, "resolvedRoots", Map.class),
@@ -304,13 +305,22 @@ public final class ModuleResourceIndex {
                     lookup.unreflectGetter(referenceJar),
                     provider,
                     lookup.findGetter(provider, "jar", jar),
-                    lookup.findGetter(jar, "contents", contents),
+                    contents == jar ? MethodHandles.identity(jar) : lookup.findGetter(jar, "contents", contents),
                     lookup.findGetter(jar, "filesystem", ufs),
                     lookup.findGetter(contents, "nameOverrides", Map.class),
-                    lookup.findGetter(ufs, "pathFilter", filter),
+                    Internals.getter(ufs, "pathFilter"),
                     lookup.findGetter(ufs, "basepaths", List.class),
                     lookup.findGetter(ufs, "embeddedFileSystems", Map.class),
                     lookup.findGetter(metadata, "fs", FileSystem.class));
+        }
+
+        private static boolean hasField(Class<?> type, String name) {
+            for (Field f : type.getDeclaredFields()) {
+                if (f.getName().equals(name)) {
+                    return true;
+                }
+            }
+            return false;
         }
 
         List<FileSystem> plainZips(SecureJar.ModuleDataProvider data) throws Throwable {

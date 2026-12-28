@@ -10,20 +10,20 @@ import java.util.List;
 import java.util.Set;
 import net.neoforged.fml.loading.FMLLoader;
 import net.neoforged.fml.loading.moddiscovery.ModFile;
-import net.neoforged.neoforgespi.locating.IDependencyLocator;
 import net.neoforged.neoforgespi.locating.IDiscoveryPipeline;
 import net.neoforged.neoforgespi.locating.IModFile;
 import net.neoforged.neoforgespi.locating.ModFileInfoParser;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-public final class MinecraftScanCacheLocator implements IDependencyLocator {
+public final class MinecraftScanCache {
     private static final Logger LOG = LoggerFactory.getLogger("argentum/scan");
     private static final Set<String> GAME_MODS = Set.of("minecraft", "neoforge");
     private static final String UNION_FS = "cpw.mods.niofs.union.UnionFileSystem";
 
-    @Override
-    public void scanMods(List<IModFile> loadedMods, IDiscoveryPipeline pipeline) {
+    private MinecraftScanCache() {}
+
+    public static void scanMods(List<IModFile> loadedMods, IDiscoveryPipeline pipeline) {
         LaunchConfig config = LaunchConfig.get();
         if (config.disabled || !config.scanCache) {
             return;
@@ -49,7 +49,7 @@ public final class MinecraftScanCacheLocator implements IDependencyLocator {
         if (file.getModFileInfo() == null || file.getModInfos().size() != 1) {
             return null;
         }
-        String modId = file.getModInfos().getFirst().getModId();
+        String modId = file.getModInfos().get(0).getModId();
         return GAME_MODS.contains(modId) ? modId : null;
     }
 
@@ -107,10 +107,5 @@ public final class MinecraftScanCacheLocator implements IDependencyLocator {
         FileSystem fs = jar.getRootPath().getFileSystem();
         Class<?> filterType = Class.forName("cpw.mods.niofs.union.UnionPathFilter", false, fs.getClass().getClassLoader());
         return Internals.getField(fs, fs.getClass(), "pathFilter", filterType) != null;
-    }
-
-    @Override
-    public String toString() {
-        return "argentum game scan cache";
     }
 }
