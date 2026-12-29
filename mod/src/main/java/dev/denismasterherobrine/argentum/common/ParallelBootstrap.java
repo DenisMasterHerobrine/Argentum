@@ -53,6 +53,8 @@ public final class ParallelBootstrap {
         return result;
     }
 
+    // For games that build them inside the bootstrap. A mod's code in them may use what the bootstrap is making, which works on its thread only: on
+    // another one the two would wait for each other forever.
     public static void dataFixersAhead(Runnable build) {
         if (!enabled()) {
             return;
@@ -60,6 +62,12 @@ public final class ParallelBootstrap {
         Thread thread = new Thread(() -> {
             long start = System.nanoTime();
             try {
+                String changed = DataFixerMixins.first();
+                if (changed != null) {
+                    LOGGER.info("The data fixers are built by the bootstrap as usual: {}", changed);
+                    LaunchBridge.mark("bootstrap.datafixers (left to the bootstrap: " + changed + ")");
+                    return;
+                }
                 build.run();
                 LaunchBridge.mark(String.format(Locale.ROOT, "bootstrap.datafixers (built beside the bootstrap, %d ms)", (System.nanoTime() - start) / 1_000_000));
             } catch (Throwable t) {

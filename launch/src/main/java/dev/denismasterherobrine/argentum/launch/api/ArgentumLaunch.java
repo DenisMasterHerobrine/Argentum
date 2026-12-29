@@ -76,7 +76,8 @@ public final class ArgentumLaunch {
         java.util.Map<String, java.util.Set<String>> targets = new java.util.TreeMap<>();
         try {
             var l = dev.denismasterherobrine.argentum.launch.Internals.lookup();
-            Object transformer = org.spongepowered.asm.mixin.MixinEnvironment.getCurrentEnvironment().getActiveTransformer();
+            Object transformer = dev.denismasterherobrine.argentum.launch.gate.MixinWrappers.unwrapped(
+                    org.spongepowered.asm.mixin.MixinEnvironment.getCurrentEnvironment().getActiveTransformer());
             ClassLoader cl = transformer.getClass().getClassLoader();
             Class<?> processorClass = Class.forName("org.spongepowered.asm.mixin.transformer.MixinProcessor", false, cl);
             Object processor = l.findGetter(transformer.getClass(), "processor", processorClass).invoke(transformer);
@@ -88,6 +89,11 @@ public final class ArgentumLaunch {
             targets.put("unknown: " + t, java.util.Set.of());
         }
         return targets;
+    }
+
+    public static String classAbove(String internalName) {
+        String[] supers = dev.denismasterherobrine.argentum.launch.index.ClassHierarchy.supertypes(internalName);
+        return supers == null || supers.length == 0 ? null : supers[0];
     }
 
     public static void verifyPackFind(java.nio.file.Path start, java.util.List<java.nio.file.Path> indexed, java.util.List<java.nio.file.Path> walked) {

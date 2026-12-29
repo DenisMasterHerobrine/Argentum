@@ -81,6 +81,16 @@ public final class LaunchBridge {
         }
     }
 
+    // The classes each mixin config changes. A key that starts with "unknown" says why they are not known.
+    public static java.util.Map<String, java.util.Set<String>> mixinTargets() {
+        return PRESENT ? dev.denismasterherobrine.argentum.launch.api.ArgentumLaunch.mixinTargets() : java.util.Map.of("unknown: no launch component", java.util.Set.of());
+    }
+
+    // The class a class of the game or of a mod extends; null if it is not known.
+    public static String classAbove(String internalName) {
+        return PRESENT ? dev.denismasterherobrine.argentum.launch.api.ArgentumLaunch.classAbove(internalName) : null;
+    }
+
     public static void mark(String name) {
         if (PRESENT) {
             dev.denismasterherobrine.argentum.launch.api.ArgentumLaunch.mark(name);
